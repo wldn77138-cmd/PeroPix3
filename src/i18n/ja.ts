@@ -1410,6 +1410,7 @@ export const ja: Dict = {
     lineAdd: "適用対象を追加",
     lineRemove: "削除",
     lineCol: "適用対象",
+    thumbColumn: "サムネイル",
     promptFold: "プロンプトを畳む",
     promptUnfold: "プロンプトを広げる",
     addCard: "シーンカード追加",

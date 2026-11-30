@@ -19,9 +19,40 @@ import type { Rec, SceneCard, Slot } from "../store/workspace";
 
 const pinUrl = (base: string, tid: string) => `${base}/api/pin/${tid}`;
 
+export const SCENE_THUMB_COLUMN_WIDTH = 100;
+const SCENE_THUMB_PADDING = 6;
+
+export function SceneThumbColumn({
+  resultWidth,
+  resultHeight,
+  ...thumb
+}: Omit<Parameters<typeof SceneThumb>[0], "w" | "h"> & {
+  resultWidth: number;
+  resultHeight: number;
+}) {
+  const w = Math.min(resultWidth, SCENE_THUMB_COLUMN_WIDTH - 2 * SCENE_THUMB_PADDING);
+  const h = Math.round((w * resultHeight) / resultWidth);
+  return (
+    <div
+      data-scene-thumb-column={thumb.cell.id}
+      style={{
+        position: "relative",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "flex-start",
+        flex: `0 0 ${SCENE_THUMB_COLUMN_WIDTH}px`,
+        padding: SCENE_THUMB_PADDING,
+        borderLeft: "1px solid var(--line-soft)",
+      }}
+    >
+      <SceneThumb {...thumb} w={w} h={h} />
+    </div>
+  );
+}
+
 /** 씬 머리 안에서 그림을 받는 자리 + 걸린 그림.
- *  ★받는 자리는 **머리 전체**다 (`position: absolute` 겹 — 머리가 sticky 라 그것이 기준이 된다).
- *    그림이 없을 때도 끌어다 놓을 수 있어야 하므로 겹은 언제나 있고, 끌고 있을 때만 테두리가 보인다. */
+ *  가로 모드는 썸네일 열에서, 세로 모드는 씬 머리에서 그림을 받는다.
+ *  빈 씬도 받을 수 있도록 드롭 영역은 항상 표시 대상에 둔다. */
 export function SceneThumb({
   groupId,
   cardId,

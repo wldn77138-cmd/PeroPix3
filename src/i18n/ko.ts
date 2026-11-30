@@ -1457,6 +1457,7 @@ export const ko: Dict = {
     lineAdd: "적용 대상 추가",
     lineRemove: "제거",
     lineCol: "적용 대상",
+    thumbColumn: "썸네일",
     promptFold: "프롬프트 접기",
     promptUnfold: "프롬프트 펴기",
     addCard: "씬 카드 추가",

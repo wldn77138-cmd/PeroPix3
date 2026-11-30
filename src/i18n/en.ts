@@ -1412,6 +1412,7 @@ export const en = {
     lineAdd: "Add target",
     lineRemove: "Remove",
     lineCol: "Targets",
+    thumbColumn: "Thumbnail",
     promptFold: "Fold prompts",
     promptUnfold: "Unfold prompts",
     addCard: "Add scene card",

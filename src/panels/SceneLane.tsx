@@ -34,7 +34,7 @@ import { clearUndo, undoLast } from "../lib/undo";
 import { t as tr } from "../i18n";
 import { toast } from "../store/toast";
 import { useRename } from "../components/useRename";
-import { pickLatest, SceneThumb } from "../custom/sceneExtras";
+import { pickLatest, SCENE_THUMB_COLUMN_WIDTH, SceneThumb, SceneThumbColumn } from "../custom/sceneExtras";
 import { ask } from "../store/ask";
 import { usePreviews, withPreviews, isPreviewFile } from "../store/previews";
 import { BANNER_BG, bannerEmptyFill } from "../cards/banner";
@@ -91,7 +91,7 @@ export function SceneLane() {
     const cols = fold ? [] : columnsOf(k);
     return vert
       ? VERT_NAME_H + cols.length * LINE_H + 1
-      : SCENE_W + cols.reduce((n, c) => n + laneLineWidth(lineW, c.dest), 0) + 1;
+      : SCENE_W + SCENE_THUMB_COLUMN_WIDTH + cols.reduce((n, c) => n + laneLineWidth(lineW, c.dest), 0) + 1;
   };
   /** 세로 모드의 씬 기둥 폭 — 머리 오른쪽 가장자리를 끌어 넓힌다 (`useUi.laneColW`). 썸네일보다 좁아지지 않는다 */
   const colw = useUi((u) => u.laneColW);
@@ -1867,6 +1867,12 @@ function CardGroup(p: GroupProps) {
             <div style={{ width: SCENE_W, padding: "0 var(--sp-3)", display: "flex", alignItems: "center", fontSize: "var(--text-2xs)", color: "var(--ink-faint)" }}>
               {t("scenes.title")}
             </div>
+            <div
+              data-scene-thumb-heading
+              style={{ flex: `0 0 ${SCENE_THUMB_COLUMN_WIDTH}px`, display: "grid", placeItems: "center", borderLeft: "1px solid var(--line-soft)", fontSize: "var(--text-2xs)", color: "var(--ink-faint)" }}
+            >
+              {t("scenes.thumbColumn")}
+            </div>
             {cols.map((col) => (
               <div
                 key={col.id || "main"}
@@ -2058,22 +2064,8 @@ function SceneRow(
       )}
     </>
   );
-  /* 내 판: 이 씬이 무엇을 뽑는지 보여 주는 그림 — 머리 아무 데나 끌어다 놓으면 걸린다 (`src/custom/sceneExtras.tsx`).
-     ★표의 열 맞춤을 건드리지 않게 **씬 칸 안에만** 둔다. 가로 모드는 버튼 아래 남는 자리, 세로 모드는 칸 높이가
-       고정(`VERT_NAME_H`)이라 이름 앞에 아이콘만 하게 선다. 마우스를 올리면 크게 뜬다 */
-  const thumbMaxW = p.vert ? 40 : SCENE_W - 12;
-  const thumbW = Math.min(thumbMaxW, Math.round(((p.vert ? 18 : Math.max(24, p.h - 70)) * p.w) / p.h));
-  const thumbH = Math.round((thumbW * p.h) / p.w);
-  const thumb = (
-    <SceneThumb
-      groupId={p.groupId}
-      cardId={p.card.id}
-      cell={c}
-      w={thumbW}
-      h={thumbH}
-      onClear={() => patchCell({ thumb: undefined })}
-    />
-  );
+  const thumb = { groupId: p.groupId, cardId: p.card.id, cell: c, onClear: () => patchCell({ thumb: undefined }) };
+  const verticalThumbWidth = Math.max(1, Math.min(40, Math.round((18 * p.w) / p.h)));
 
   return (
     <div
@@ -2156,7 +2148,7 @@ function SceneRow(
             </span>
           </span>
           {/* ★그림 수를 적지 않는다 (사용자 지시 2026-08-19) — 오른쪽에 그 그림들이 그대로 늘어서 있어서 세어 줄 이유가 없다 */}
-          {p.vert && thumb}
+          {p.vert && <SceneThumb {...thumb} w={verticalThumbWidth} h={Math.max(1, Math.round((verticalThumbWidth * p.h) / p.w))} />}
           <NameCell
             id={c.id}
             name={c.name}
@@ -2167,8 +2159,8 @@ function SceneRow(
             onTab={(dir) => p.onStepField(c.id, dir, "name")}
             buttons={buttons}
           />
-          {!p.vert && thumb}
         </div>
+        {!p.vert && <SceneThumbColumn {...thumb} resultWidth={p.w} resultHeight={p.h} />}
         {/* ★★줄 칸 — 카드의 줄마다 블록 하나 (사용자 결정 2026-11-11, `SceneCells`). 블록을 고치는 자리는 앱에 `BlockList` 하나다
             (사용자 지적 2026-08-20). 칩 클릭으로 글 상자, 칩 휠로 가중치, 칩 끌기로 자리 옮기기, 서랍에서 끌어다 놓으면 태그가 뒤에 붙는다.
             ★접혀 있어도 이것 하나다. 다른 것은 높이뿐이다(`clamp`) — 넘치는 만큼 자르고 `+n` 으로 알린다.
