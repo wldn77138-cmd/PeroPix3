@@ -10,6 +10,7 @@ import asyncio
 import binascii
 import contextlib
 import base64
+import hashlib
 import io
 import json
 import math
@@ -84,7 +85,7 @@ from blocklib import BlockLib
 from wildcards import Wildcards
 import thumbs
 from thumbs import Pins
-from workspace import SpecCorrupt, SpecMismatch, Store, safe_name
+from workspace import HEAVY_KEYS, SpecCorrupt, SpecMismatch, Store, safe_name
 
 # MCP 설정에 적어 줄 **지금 이 서버의 포트** (--port 로 바뀐다)
 # ★리로드 모드에서는 워커가 `main()` 을 안 거치고 모듈만 다시 읽는다 — 포트를 환경에서 받는다
@@ -434,6 +435,15 @@ def _records_phase(todo: list[tuple[str, int]], layout: list[str] | None = None)
                 _RECORDS["done"] = i + 1
         for b in trash.sweep(WS_ROOT, forget=store.forget):
             print(f"[휴지통 비움] {b}")
+        # ★옛 보관이 설정을 잃은 WebP 그림을 원본으로 되돌린다 (`keep.restore_webp`, 2026-11-29).
+        #   저장 폴더 이전 **다음**이다 — 출처 표의 열쇠가 새 경로로 옮겨진 뒤에 원본을 찾는다.
+        try:
+            back = keep.restore_webp(KEEP_DIR, lambda k: store.file_path(*k.split("/", 1)) if "/" in k else None)
+            if back:
+                say("info", "keep", f"설정이 빠진 보관 그림 {len(back)}장을 원본 WebP 로 되돌림")
+        except Exception as e:
+            say("error", "keep", f"보관 그림을 되돌리지 못했습니다 ({e!r})")
+            print(traceback.format_exc(), flush=True)
     except Exception as e:
         say("error", "records", f"기록 정리가 멈췄습니다 ({e!r})")
         print(traceback.format_exc(), flush=True)
@@ -1125,11 +1135,20 @@ async def set_agent_workspace(body: WsNowBody):
     return {"ok": True, "workspace": app_cmd.workspace}
 
 
+def _outside(request: Request) -> bool:
+    """바깥 에이전트(MCP)에서 온 요청인가.
+    ★표식이 먼저다. 개발 모드에서는 문을 안 잠가 열쇠로 못 가른다 (`mcp_stdio` 의 ★★주).
+      잠긴 배포판에서는 둘 다 맞는다: MCP 열쇠로 들어오고 표식도 달고 온다."""
+    return (request.headers.get("x-peropix-outside") == "1"
+            or bool((request.scope.get("state") or {}).get("outside")))
+
+
 @app.get("/api/agent/tools")
-async def agent_tools():
+async def agent_tools(request: Request):
     """★**언제나 같은 목록**이다. 화면이 붙어 있든 말든 상관없다 —
-    앞선 구조는 화면이 올려 준 것에 기대서, 화면이 안 붙으면 도구가 0개가 됐다."""
-    return {"tools": tools.specs(), "ready": True}
+    앞선 구조는 화면이 올려 준 것에 기대서, 화면이 안 붙으면 도구가 0개가 됐다.
+    ★바깥 에이전트에만 보이는 도구가 있다 (`agent.OUTSIDE_ONLY`)."""
+    return {"tools": tools.specs(outside=_outside(request)), "ready": True}
 
 
 @app.post("/api/agent/call")
@@ -1141,11 +1160,7 @@ async def agent_call(body: AgentCall, request: Request):
     있으면 카드가 600초를 붙들기만 한다. 기록도 그쪽 앱에 남으므로 여기 남길 이유가 없다.
     ★**앱 안의 조수는 그대로 묻는다.** 그쪽은 우리가 `--allowedTools mcp__peropix__*` 로
       클라이언트 승인을 꺼 두므로(`cliagent.argv`), 우리 카드가 유일한 방어선이다."""
-    # ★표식이 먼저다 — 개발 모드에서는 문을 안 잠가 열쇠로 못 가른다 (`mcp_stdio` 의 ★★주).
-    #   잠긴 배포판에서는 둘 다 맞는다: MCP 열쇠로 들어오고 표식도 달고 온다.
-    outside = (request.headers.get("x-peropix-outside") == "1"
-               or bool((request.scope.get("state") or {}).get("outside")))
-    return await tools.call(body.name, body.input, outside=outside)
+    return await tools.call(body.name, body.input, outside=_outside(request))
 
 
 # ── 로컬 에이전트 CLI ─────────────────────────────────────────────
@@ -1480,7 +1495,8 @@ async def list_workspaces():
 #: 목록에서 빼는 무거운 항목 — 화면은 목록에서 이것들을 안 읽는다.
 #: ★2026-08-22 부터 이 값들은 애초에 색인에 없다 (`workspace.ENV_NAME`). 여기는 **안전망**으로
 #:   남긴다 — 쪼개기 전에 적힌 줄이나 옛 백업을 되돌린 파일이 섞여도 화면으로 새지 않는다.
-HEAVY_REC = ("resolved", "env")
+#: ★목록은 `workspace.HEAVY_KEYS` 하나다 — 두 벌로 두면 새 키가 한쪽에만 들어간다
+HEAVY_REC = HEAVY_KEYS
 
 
 def _light(rec: dict) -> dict:
@@ -1596,7 +1612,7 @@ async def gallery_env(ws: str, file: str):
 
 @app.get("/api/workspaces/{ws}/base")
 async def gallery_base(ws: str, file: str):
-    """그 그림을 뽑을 때의 **베이스 이미지**(i2i·인페인트). 없으면 전부 빈 값.
+    """그 그림을 뽑을 때의 **이미지 입력** — 베이스 이미지(i2i·인페인트)와 Precise Reference (`_inputs_of`).
 
     ★★그림에는 안 남는다 — NAI 가 돌려주는 PNG 의 Comment 에 베이스 그림은 없다.
       우리는 보낸 페이로드를 통째로 기록해 두므로(`resolved`) 거기서 꺼낸다
@@ -1607,22 +1623,33 @@ async def gallery_base(ws: str, file: str):
       `/meta` 나 `/env` 에 얹으면 목록을 훑을 때마다 딸려 온다.
     ★강도·노이즈는 페이로드의 **본이름 그대로** 읽는다 (`strength`·`noise`).
       인페인트는 마스크가 함께 있어야 그 모드로 돌아간다."""
-    heavy = await asyncio.to_thread(store.heavy_of, ws, file)
+    return _inputs_of(await asyncio.to_thread(store.heavy_of, ws, file))
+
+
+def _inputs_of(heavy: dict) -> dict:
+    """그림 한 장의 이미지 입력. 베이스가 없으면 `image` 가 빈 값이다.
+    ★저장된 그림(기록)과 미저장 그림(`_PREVIEW_INPUTS`)이 **같은 모양**을 낸다 — 「설정 불러오기」는 하나다."""
+    out: dict = {"image": ""}
     par = (heavy.get("resolved") or {}).get("parameters") or {}
     img = par.get("image")
-    if not isinstance(img, str) or not img:
-        return {"image": ""}
-    mask = par.get("mask")
-    mask = mask if isinstance(mask, str) else ""
-    out = {"image": img, "mask": mask, "mode": "inpaint" if mask else "img2img"}
-    # ★★슬라이더가 **둘**이다 (`nai.py` 의 인페인트 절): `strength` 는 img2img 슬라이더,
-    #   `inpaintImg2ImgStrength` 는 인페인트 슬라이더. 한 값으로 합치지 말 것.
-    #   ★인페인트는 `noise` 를 0 으로 눌러 보내므로 그 값을 되살려도 화면 값이 안 어긋난다.
-    for key, name in (("strength", "strength"), ("noise", "noise"),
-                      ("inpaintImg2ImgStrength", "inpaint_strength")):
-        v = par.get(key)
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            out[name] = float(v)
+    if isinstance(img, str) and img:
+        mask = par.get("mask")
+        mask = mask if isinstance(mask, str) else ""
+        out = {"image": img, "mask": mask, "mode": "inpaint" if mask else "img2img"}
+        # ★★슬라이더가 **둘**이다 (`nai.py` 의 인페인트 절): `strength` 는 img2img 슬라이더,
+        #   `inpaintImg2ImgStrength` 는 인페인트 슬라이더. 한 값으로 합치지 말 것.
+        #   ★인페인트는 `noise` 를 0 으로 눌러 보내므로 그 값을 되살려도 화면 값이 안 어긋난다.
+        for key, name in (("strength", "strength"), ("noise", "noise"),
+                          ("inpaintImg2ImgStrength", "inpaint_strength")):
+            v = par.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out[name] = float(v)
+    # ★★Precise Reference 는 **키가 있을 때만** 낸다 (사용자 지시 2026-11-29). 페이로드에서는 그림을 빼고 적으므로
+    #   (`recordsdb.UNRECORDED`) 화면이 보낸 것을 따로 남긴다 (`_generate_one` 의 `refs_rec`).
+    #   ★이 기능 전에 만든 그림에는 키가 없다. 그때 화면은 레퍼런스를 그대로 둔다 (빈 목록이면 비운다)
+    refs = heavy.get("precise_references")
+    if isinstance(refs, list):
+        out["references"] = refs
     return out
 
 
@@ -2138,6 +2165,11 @@ async def _generate_one(body: GenBody) -> dict:
         if body.enhance_from else None
     )
 
+    # ★★이 그림에 넣은 Precise Reference — **화면이 보낸 그대로** 남긴다 (`workspace.HEAVY_KEYS` 의 ★주).
+    #   페이로드의 것(`director_reference_images`)은 모델에 맞춰 다듬은 그림이고 갈래가 글로 들어 있어 화면으로 못 되돌린다
+    refs_rec = [{k: r[k] for k in ("image", "name", "mode", "strength", "fidelity") if k in r}
+                for r in body.precise_references if isinstance(r, dict)]
+
     # ★자동 저장을 끄면 **파일도 기록도 안 남긴다** — 미리보기로만 돌려준다 (v2 `auto_save`).
     #   골라서 저장하고 싶을 때 쓰는 것이라, 여기서 남기면 그 뜻이 사라진다.
     if not body.auto_save:
@@ -2160,6 +2192,8 @@ async def _generate_one(body: GenBody) -> dict:
                 #     **다른 그림의 구조**가 붙는다. 그래서 뽑을 때 것을 왕복시킨다
                 #     (구조뿐이라 작다. `resolved` 는 base64 가 들어 있어 여전히 안 보낸다).
                 "env": shot_env,
+                # ★★이미지 입력(베이스 · 마스크 · 레퍼런스)은 **열쇠만** 준다 (`_PREVIEW_INPUTS`). 그림이 들어 있어 크다
+                "inputs_key": _keep_inputs(recordsdb.recorded(payload), refs_rec),
                 "workspace": body.workspace}
 
     # ★씬 번호는 탐색기에서 순서를 만들고, **씬 이름**은 그 파일이 무엇인지 알려 준다
@@ -2188,6 +2222,7 @@ async def _generate_one(body: GenBody) -> dict:
             "resolved": recordsdb.recorded(payload),
             # ★위에서 한 번 정한 것을 쓴다 (`shot_env` 의 ★주) — 미저장으로 돌려준 것과 같아야 한다
             "env": shot_env,
+            "precise_references": refs_rec,
         },
     )
     return {"ok": True, "file": rel, "seed": seed, "bytes": len(data), "ts": ts,
@@ -2209,6 +2244,8 @@ class UpscaleBody(BaseModel):
     enhance_of: str | None = None
     #: 어느 NAI 계정으로 (`GenBody.account` 와 같다)
     account: str | None = None
+    #: 저장 형식 — 앱 설정 하나를 따른다 (`useUi.saveFormat`, 사용자 지시 2026-11-29). png | webp
+    save_format: str = "png"
 
 
 @app.post("/api/upscale")
@@ -2237,16 +2274,31 @@ async def upscale_image(body: UpscaleBody):
         png = await nai.upscale(base64.b64encode(raw).decode(), w, h, nai_token(body.account))
     except RuntimeError as e:
         raise HTTPException(502, str(e))
+    # ★★**저장 형식은 생성과 같다** (사용자 지시 2026-11-29: 업스케일도 설정을 따르게). 예전에는 언제나 PNG 였다.
+    #   WebP 로 바꿀 때는 생성과 같이 무손실이고, 그림에 든 메타데이터와 NAI 청크를 옮겨 준다 (`_generate_one`).
+    #   ★메타데이터가 없는 그림은 빈 메타데이터를 새로 박지 않고 형식만 바꾼다
+    fmt = "webp" if body.save_format.lower() == "webp" else "png"
+    if fmt == "webp":
+        with Image.open(io.BytesIO(png)) as _im:
+            chunks = dict(_im.info)
+        got = meta.read_raw(png)
+        if got:
+            png = meta.write(png, got, "WEBP", 95, chunks)
+        else:
+            with Image.open(io.BytesIO(png)) as _im:
+                buf = io.BytesIO()
+                _im.save(buf, format="WEBP", lossless=True)
+                png = buf.getvalue()
     if body.b64:
         # ★저장하지 않은 그림의 결과는 **미리보기로** 돌려준다 — 화면이 원본 곁(같은 씬)에 미저장으로 얹는다
-        return {"ok": True, "file": None, "b64": base64.b64encode(png).decode(), "fmt": "png",
+        return {"ok": True, "file": None, "b64": base64.b64encode(png).decode(), "fmt": fmt,
                 "size": [w * 4, h * 4], "workspace": body.workspace,
                 "ts": datetime.now().isoformat(timespec="seconds")}
 
     # 원본과 **같은 폴더**에 남긴다 — 버전이라 자리가 갈리면 찾기 어렵다.
     # ★접두를 따로 둔다(`up_001.png`) — 세트 탭의 셀 번호(`003-002.png`)와 섞이면
     #   폴더만 보고는 무엇이 무엇인지 알 수 없다. 구분자는 옛 `_` 그대로다 (`SEQ_SEP` 는 씬 그림의 것).
-    path = store.next_name(src.parent, "up", "png", sep="_")
+    path = store.next_name(src.parent, "up", fmt, sep="_")
     path.write_bytes(png)
     rel = store.rel(body.workspace, path)
 
@@ -2304,6 +2356,8 @@ class SavePreviewBody(BaseModel):
     #: ★뽑을 때의 화면 구조 — 생성 응답으로 나갔던 것이 그대로 돌아온다 (`_generate_one` 의 ★주).
     #:  저장 시점의 화면에서 새로 짜면 그 사이 프롬프트를 고쳤을 때 다른 그림의 구조가 붙는다.
     env: dict | None = None
+    #: ★뽑을 때의 이미지 입력을 찾는 열쇠 (`_PREVIEW_INPUTS`). 생성 응답으로 나갔던 것이 돌아온다
+    inputs_key: str | None = None
 
 
 @app.post("/api/save-preview")
@@ -2315,9 +2369,9 @@ async def save_preview(body: SavePreviewBody):
     ★**다시 인코딩하지 않는다.** 넘어온 바이트는 생성 때 `save_format`·품질까지 적용해
       만든 것이라(`_generate_one`), 여기서 또 만지면 화질이 한 번 더 깎인다.
       (v2 는 원본을 들고 있다가 저장 때 변환했다 — 우리는 그 단계가 이미 끝나 있다.)
-    ★`resolved`(그때 나간 페이로드)는 **안 싣는다.** 화면까지 왕복시키기에는 크고
-      (바이브·베이스 그림의 base64 가 들어 있다), 재현에 필요한 것은 PNG 안의 NAI
-      메타데이터가 이미 들고 있다."""
+    ★★`resolved`(그때 나간 페이로드)와 Precise Reference 는 **서버 메모리의 것**을 남긴다 (`_PREVIEW_INPUTS`).
+      화면까지 왕복시키기에는 크다 (베이스 · 레퍼런스 그림). 이것이 있어야 저장한 후에도 「설정 불러오기」가
+      베이스 · 마스크 · 레퍼런스를 되살린다 (사용자 지시 2026-11-29)."""
     try:
         data = base64.b64decode(body.b64)
     except Exception:
@@ -2332,6 +2386,7 @@ async def save_preview(body: SavePreviewBody):
 
     rel = store.store_output(body.workspace, body.scene_group, body.cell, body.cell_no, body.tab,
                              body.exclude_slot_number, fmt, data)
+    inputs = _PREVIEW_INPUTS.get(body.inputs_key or "") or {}
     rec = {
         "ts": datetime.now().isoformat(timespec="seconds"),
         "file": rel,
@@ -2343,6 +2398,9 @@ async def save_preview(body: SavePreviewBody):
         "seed": body.seed,
         # ★뽑을 때의 화면 구조 (위 `env` 의 ★주) — 이것이 있어야 「설정 불러오기」가 카드를 되살린다
         "env": body.env,
+        # ★없으면(열쇠가 없거나 앱을 다시 켰으면) 안 적힌다. `append_record` 는 None 을 건너뛴다
+        "resolved": inputs.get("resolved"),
+        "precise_references": inputs.get("precise_references"),
     }
     store.append_record(body.workspace, rec)
     # ★레코드를 통째로 돌려준다 — 화면이 목록을 다시 읽지 않고 한 줄만 얹으면 된다 (업스케일과 같다).
@@ -2355,6 +2413,44 @@ async def save_preview(body: SavePreviewBody):
 #:  이 프로세스는 살아 있어 돌려줄 수 있고, 앱을 끄면 함께 사라진다. **디스크에는 안 쓴다** — 자동 저장을 끈 뜻이다.
 #: ★상한이 없다 — 화면 쪽 목록에도 없고, 사용자가 지우거나 저장하면 양쪽에서 함께 빠진다.
 _PREVIEWS: dict[str, dict] = {}
+
+
+#: ★★미저장 그림의 **이미지 입력** — 뽑을 때 나간 페이로드(`resolved`)와 Precise Reference (사용자 지시 2026-11-29).
+#:  「설정 불러오기」가 베이스 · 마스크 · 레퍼런스를 되살리고(`/api/previews/inputs`), 「파일로 저장」이 기록에 그대로
+#:  남긴다 (자동 저장한 그림과 같은 모양). 화면에는 열쇠(`inputs_key`)만 간다.
+#: ★디스크에는 안 쓴다 (`_PREVIEWS` 와 같은 결정). 앱을 끄면 함께 사라진다.
+#: ★지우지 않는다. 미리보기를 지워도 `Ctrl+Z` 로 돌아온다. 그림은 내용이 같으면 한 벌만 두므로(`_PREVIEW_BLOBS`)
+#:  한 장마다 느는 것은 프롬프트 같은 작은 값뿐이다.
+_PREVIEW_INPUTS: dict[str, dict] = {}
+_PREVIEW_BLOBS: dict[str, str] = {}
+
+
+def _shared(v):
+    """큰 문자열(그림)은 내용이 같으면 이미 든 것을 쓴다 (`recordsdb.BIG` 과 같은 기준)."""
+    if isinstance(v, str):
+        if len(v) <= recordsdb.BIG:
+            return v
+        return _PREVIEW_BLOBS.setdefault(hashlib.sha1(v.encode("utf-8")).hexdigest(), v)
+    if isinstance(v, dict):
+        return {k: _shared(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_shared(x) for x in v]
+    return v
+
+
+def _keep_inputs(resolved: dict, refs: list[dict]) -> str:
+    key = uuid.uuid4().hex
+    _PREVIEW_INPUTS[key] = {"resolved": _shared(resolved), "precise_references": _shared(refs)}
+    return key
+
+
+@app.get("/api/previews/inputs")
+async def preview_inputs(key: str):
+    """미저장 그림의 이미지 입력. 저장된 그림의 `/api/workspaces/{ws}/base` 와 같은 모양이다 (`_inputs_of`)."""
+    got = _PREVIEW_INPUTS.get(key)
+    if got is None:
+        raise HTTPException(404, "그 미저장 그림의 이미지 입력이 없습니다")
+    return _inputs_of(got)
 
 
 class PreviewSyncBody(BaseModel):
@@ -2403,7 +2499,7 @@ app_cmd = App(Q.clients)
 #   모듈 함수를 직접 부르는 테스트는 이걸 못 잡는다 (`test_tools.py`). HTTP 로 뚫는 판정이 필요하다.
 # ★조수의 변경 이력 — 사람의 `Ctrl+Z` 와 **따로** 굴러간다 (`agentlog.py` 머리 주석)
 AGENT_LOG = agentlog.AgentLog(DATA_DIR)
-tools = Tools(cards, store, files, WS_ROOT, meta, _notify, app_cmd, GUIDE, AGENT_LOG)
+tools = Tools(cards, store, files, WS_ROOT, meta, _notify, app_cmd, GUIDE, AGENT_LOG, queue=Q)
 
 
 class QueueBody(BaseModel):
@@ -2540,8 +2636,72 @@ async def _stop_queue():
             await t
 
 
+def _place_error(base: GenBody, items: list[dict]) -> str | None:
+    """그림이 앉을 자리(워크스페이스 · 탭 · 씬 그룹 · 씬)가 그 워크스페이스에 **있나**. 없으면 그 까닭을 돌려준다.
+
+    ★★없는 자리로 생성하면 폴더와 기록은 생기는데 **앱 어디에도 안 보인다** (사용자 제보 2026-11-29: 바깥 스크립트가
+      이 창구를 직접 불러 없는 탭 이름을 줬더니 `output/<그 탭>/` 이 생겼고, 사용자는 그 존재를 알 수 없었다).
+      Anlas 를 쓴 그림이 사용자 모르게 쌓이므로 받지 않는다. 자리는 앱이 만든다 (화면의 + · 조수의 create_tab ·
+      create_scene_group · create_scene). 데스크 지침 「정확성 규칙」(못 찾으면 오류)과 같은 규칙이다.
+    ★설정은 파일에서 읽는다. 화면은 넣기 직전에 밀린 저장을 흘려보낸다 (`store/queue` 의 `enqueue`) — 방금 만든 탭도 보인다.
+    ★만화 캔버스(`comic_…`)는 씬 그룹이 아니라 캔버스가 보여 주는 자리라 건너뛴다 (`editor/cutGen`).
+    ★설정을 못 읽거나 옛 구조(씬 그룹 목록이 없음)면 건너뛴다 — 비교할 것이 없는데 막으면 생성이 통째로 죽는다."""
+    try:
+        spec = store.load(base.workspace)
+    except Exception:
+        return None
+    if spec is None:
+        return f"그런 워크스페이스가 없습니다: {base.workspace}"
+    groups = spec.get("sceneGroups")
+    if not isinstance(groups, list):
+        return None
+    tabs = [t for t in (spec.get("tabs") or []) if isinstance(t, dict)]
+    tab_names = [str(t.get("name") or "") for t in tabs]
+    tab_of = {t.get("id"): str(t.get("name") or "") for t in tabs}
+    how = "탭 · 씬 그룹 · 씬은 앱에서 먼저 만든다 (조수는 create_tab · create_scene_group · create_scene)."
+    seen: set[tuple] = set()
+    for unit in (items or [{}]):
+        tab = unit.get("tab", base.tab)
+        sg_id = unit.get("scene_group_id", base.scene_group_id)
+        sg_name = unit.get("scene_group", base.scene_group)
+        cell_id = unit.get("cell_id", base.cell_id)
+        key = (tab, sg_id, sg_name, cell_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        if sg_id and str(sg_id).startswith("comic_"):
+            continue
+        if tab and tabs and tab not in tab_names:
+            return f"그런 탭이 없습니다: {tab} (이 워크스페이스의 탭: {', '.join(tab_names)}). 앱에 안 보이는 자리라 받지 않습니다. {how}"
+        g = None
+        if sg_id:
+            g = next((x for x in groups if isinstance(x, dict) and x.get("id") == sg_id), None)
+            if g is None:
+                return f"그런 씬 그룹이 없습니다: {sg_id}. 앱에 안 보이는 자리라 받지 않습니다. {how}"
+        elif sg_name:
+            g = next((x for x in groups if isinstance(x, dict) and x.get("name") == sg_name
+                      and (not tab or not tabs or tab_of.get(x.get("tabId") or spec.get("activeTab")) == tab)), None)
+            if g is None:
+                return f"그런 씬 그룹이 없습니다: {sg_name}. 앱에 안 보이는 자리라 받지 않습니다. {how}"
+        if g is None:
+            continue
+        own = tab_of.get(g.get("tabId") or spec.get("activeTab"))
+        if tab and tabs and own is not None and own != tab:
+            return f"씬 그룹 「{g.get('name')}」 은 탭 「{own}」 에 있습니다 (받은 탭: {tab})."
+        if cell_id:
+            cells = {c.get("id") for k in (g.get("cards") or []) if isinstance(k, dict)
+                     for c in (k.get("cells") or []) if isinstance(c, dict)}
+            if cell_id not in cells:
+                return f"씬 그룹 「{g.get('name')}」 에 그런 씬이 없습니다: {cell_id}. 앱에 안 보이는 자리라 받지 않습니다. {how}"
+    return None
+
+
 @app.post("/api/generate/queue")
 async def generate_queue(body: QueueBody):
+    # ★자리가 없으면 받지 않는다 — 넣고 나서 실패하면 그 전에 대기 칸이 서고, 바깥 스크립트는 까닭을 못 받는다 (`_place_error`)
+    why = await asyncio.to_thread(_place_error, body.base, body.items)
+    if why:
+        raise HTTPException(400, why)
     n = max(1, len(body.items or [{}])) * max(1, body.count)
     # ★★차선은 **넣는 순간의 계정**으로 정해진다 (사용자 결정 2026-09-02, 1안). 없거나 지워진 계정은
     #   첫 계정이다. 이 뒤로 워크스페이스의 계정을 바꿔도 이 잡은 이 차선에 남는다.
@@ -2745,7 +2905,8 @@ def _sent_from_record(ws: str, file: str) -> dict:
       **짐작**했다 — 사용자 UC 가 마침 Heavy 본문으로 시작하면 안 쓴 프리셋이 Heavy 로 읽혔고,
       본문을 손대 놓았으면 언제나 None 이 됐다 (사용자 지적 2026-08-21).
     ★우리 워크스페이스 그림은 보낸 페이로드를 통째로 기록해 두므로 짐작할 이유가 없다.
-      밖에서 가져온 그림에는 기록이 없어 예전처럼 짐작한다."""
+      밖에서 가져온 그림에는 기록이 없어 그림에 남은 `tag_hint_*` 를 보고, 없으면 짐작한다
+      (`meta.normalize`)."""
     # ★무거운 것은 `records.db` 에 있다 (`recordsdb` 머리 주석)
     res = store.heavy_of(ws, file).get("resolved") or {}
     par = res.get("parameters") or {}
@@ -2773,7 +2934,7 @@ def _model_from_record(ws: str, file: str) -> str:
       만 있고 `model` 키가 없다 — `model_name` 도 Full/Curated 를 못 가른다.
       그래서 「설정 불러오기」가 모델만 못 되살리고 있었다 (2026-08-21 사용자 지적).
     ★우리는 보낸 페이로드를 통째로 기록해 두므로 **우리 워크스페이스 그림은** 되살릴 수 있다.
-      밖에서 가져온 그림은 기록이 없어 여전히 빈 값이다 — 그때는 화면 값이 유지된다.
+      밖에서 가져온 그림은 `Source` 끝의 모델 해시로 정한다 (공홈과 같다, `nai.model_from_source`).
     ★인페인트 결과는 `model` 이 인페인팅 id 라 원본으로 되돌려 준다 (`nai.base_model`)."""
     # ★무거운 것은 `records.db` 에 있다 (`recordsdb` 머리 주석)
     m = (store.heavy_of(ws, file).get("resolved") or {}).get("model")
@@ -2812,7 +2973,6 @@ class KeepSave(BaseModel):
     workspace: str
     file: str
     folder: str = ""
-    meta: dict | None = None
 
 
 class KeepFiles(BaseModel):
@@ -2988,7 +3148,7 @@ def keep_save(body: KeepSave):
         raise HTTPException(404, "그림을 찾지 못했습니다")
     try:
         return keep.save(
-            KEEP_DIR, src, body.folder, body.meta, f"{body.workspace}/{body.file}"
+            KEEP_DIR, src, body.folder, f"{body.workspace}/{body.file}"
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -3219,7 +3379,8 @@ async def tools_meta(body: ToolItem):
 async def tools_meta_upload(file: UploadFile = File(...)):
     """경로를 모르는 곳(브라우저)에서 떨군 그림 — 바이트를 그대로 받는다."""
     data = await file.read()
-    return {"meta": meta.normalize(meta.read_raw(data)) or {}}
+    env: dict = {}
+    return {"meta": meta.normalize(meta.read_raw(data, into=env), None, env.get("Source", "")) or {}}
 
 
 # ── 검열 ──────────────────────────────────────────────────────

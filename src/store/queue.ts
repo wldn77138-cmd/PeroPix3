@@ -13,7 +13,7 @@ import { naiErrorText } from "../lib/naiError";
 import type { Block } from "../lib/blocks";
 import { useSceneFocus } from "./sceneFocus";
 import { usePreviews } from "./previews";
-import { allCells, useWs } from "./workspace";
+import { allCells, flushWorkspaceSave, useWs } from "./workspace";
 import { useUi } from "./ui";
 import { toast } from "./toast";
 import { t } from "../i18n";
@@ -106,7 +106,8 @@ type S = {
   error: string;
 
   connect: () => Promise<void>;
-  enqueue: (base: Record<string, unknown>, items?: Record<string, unknown>[], count?: number) => Promise<void>;
+  /** 큐에 넣는다. 서버가 준 잡 id 를 돌려준다 (바깥 조수의 `generate_images` 가 그 잡이 끝나기를 기다린다) */
+  enqueue: (base: Record<string, unknown>, items?: Record<string, unknown>[], count?: number) => Promise<string>;
   /** 이 탭의 대기 목록 (슬롯 순서대로). 맨 앞이 **지금 만드는 중**이다 */
   pendingOf: (groupId: string) => Pending[];
   /** ★취소는 **하나**다 — 지금 나간 장만 남기고 나머지를 전부 뺀다 (사용자 결정 2026-08-18).
@@ -330,16 +331,23 @@ export const useQueue = create<S>((set, get) => ({
     if (useUi.getState().focusNewPending && last?.cellId && last.workspace === useWs.getState().current) {
       useSceneFocus.getState().focusPending(last.cellId, last.id);
     }
+    let job = "";
     try {
-      await api("/api/generate/queue", {
+      /* ★밀린 워크스페이스 저장을 먼저 쓴다 — 서버가 그림이 앉을 자리를 파일의 설정으로 확인한다 (`server._place_error`).
+         방금 만든 탭·씬 그룹·씬으로 바로 생성해도 거절되지 않게. 저장이 실패해도 넣는 것은 막지 않는다 (판정은 서버가 한다) */
+      await flushWorkspaceSave().catch(() => {});
+      const r = await api<{ job_id?: string }>("/api/generate/queue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         /* ★★**그리는 중인 그림을 흘려 줄까** (`useUi.streamPreview`, 사용자 지시 2026-08-26).
            서버는 이 값으로 스트리밍 주소를 쓸지 정한다 (`backend/nai.generate_streaming`).
            ★끄면 결과는 그대로고 중간 그림만 안 온다 — **보는 방식**이라 매 요청에 실어 보낸다
-             (탭마다 갈릴 값이 아니라 지금 화면 설정이다). */
-        body: JSON.stringify({ base: { ...base, stream: useUi.getState().streamPreview }, items, count }),
+             (탭마다 갈릴 값이 아니라 지금 화면 설정이다).
+           ★★**저장 형식도 여기서 싣는다** (`useUi.saveFormat`, 사용자 지시 2026-11-29). 앱 전체에 하나라, 넣는 쪽이 준
+             값(옛 탭 옵션에 남은 `save_format`)을 덮는다. 생성이 모두 이 한 곳을 지나므로 따로 싣는 자리가 없다. */
+        body: JSON.stringify({ base: { ...base, stream: useUi.getState().streamPreview, save_format: useUi.getState().saveFormat }, items, count }),
       });
+      job = String(r?.job_id ?? "");
     } catch (e) {
       // 보내지 못했으면 잡아 둔 자리를 도로 뺀다
       const ids = new Set(add.map((x) => x.id));
@@ -348,6 +356,7 @@ export const useQueue = create<S>((set, get) => ({
       useAnlasMeter.getState().disarm(String(base.account ?? "") || undefined);
       throw e;
     }
+    return job;
   },
   pendingOf: (groupId) => get().pending.filter((p) => p.groupId === groupId),
 
@@ -400,6 +409,21 @@ async function flushSpec(out: Record<string, unknown>) {
 // ★`flush: false` 는 디스크 저장을 기다리지 않는다 (내 판, 2026-10-29) — 화면 스토어만 읽는 플러그인이 청하는 것이다.
 //   저장은 편집이 예약한 디바운스대로 곧 나간다 (`setPromptSaver`). 조수 경로는 그대로 기다린다
 export async function runAction(action: string, args: Record<string, any>, ask = true, opts: { flush?: boolean } = {}): Promise<Record<string, unknown>> {
+  /* ★바깥 조수의 `generate_images` 가 시키는 일이다 (도구 목록에는 없다). 화면을 안 보고 받은 것으로만 큐에 넣으므로
+     화면 자리 맞추기(`alignToTurn`)도 숨은 창(`routeWorkspace`)도 거치지 않는다 (`lib/queueImages`) */
+  if (action === "queue_images") {
+    const { queueImages } = await import("../lib/queueImages");
+    return (await queueImages(args)) as Record<string, unknown>;
+  }
+  /* ★★**다른 워크스페이스를 가리키면 화면을 옮기지 않고 숨은 창에서 한다** — 바깥 에이전트(MCP)만이다
+     (사용자 지시 2026-11-28, `lib/bgWorkspace`). 앱 안 조수가 가리키면 거절한다 (생성만은 예전처럼 넣는다). */
+  const { routeWorkspace } = await import("../lib/bgWorkspace");
+  const here = () => runHere(action, args, ask, opts);
+  const away = await routeWorkspace(action, args, ask, here);
+  return away ?? here();
+}
+
+async function runHere(action: string, args: Record<string, any>, ask: boolean, opts: { flush?: boolean }): Promise<Record<string, unknown>> {
   /* ★★**보낸 시점의 화면이 「지금 자리」다** (사용자 지시 2026-09-07). 사용자가 말을 건 뒤 탭을
      옮겨도 조수의 편집·생성은 말을 건 그 자리에 간다 — 실행 직전에 화면을 그 주소로 맞춘다
      (`lib/promptEdit.alignToTurn`). 워크스페이스가 다르면 거절이다.

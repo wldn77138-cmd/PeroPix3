@@ -6,7 +6,7 @@ import { useGen } from "../store/gen";
 import { DEFAULT_CENTER } from "../lib/charPos";
 import { useGallery, type ImageMeta } from "../store/gallery";
 import { CHAR_COLOR, usePrompt, type Char } from "../store/prompt";
-import { useImageInput } from "../store/imageInput";
+import { useImageInput, type PreciseRef } from "../store/imageInput";
 import { useUi } from "../store/ui";
 import { copyText } from "../lib/floatWin";
 import { keepScroll, LEFT_SCROLL } from "../lib/keepScroll";
@@ -98,7 +98,7 @@ export async function cloneMetaToNewTab(m: ImageMeta, file: string) {
     seed: m.seed,
     // 출처를 못 찾았을 때만 쓰인다 — 그때 슬롯을 비우면 씬 프롬프트가 사라진다
     scene: m.slot_prompt
-      ? { blocks: [makeBlock(t("slots.blockTags"), [], { tags: parseSegs(m.slot_prompt), src: m.slot_prompt, open: true })] }
+      ? { blocks: [makeBlock(t("slots.blockTags"), [], { tags: parseSegs(m.slot_prompt), src: m.slot_prompt, exact: true, open: true })] }
       : undefined,
     // ★구조를 되살렸으면 **값만** 얹는다 (워크스페이스 복제와 같다). 못 되살렸을 때만
     //   메타데이터로 프롬프트까지 세운다 — 안 그러면 되살린 블록·카드를 한 뭉텅이가 덮는다.
@@ -219,7 +219,9 @@ export function applyMetaVibes(m: ImageMeta) {
  *    그림에 없던 베이스가 섞인 채로 생성돼 「이 그림을 재현한다」가 어긋난다.
  *  ★되살아나는 것은 **전처리된 그림**이다 (해상도에 맞춰 리샘플·레터박스된 것). 그대로 다시
  *    뽑으면 같은 결과가 나오고, 그게 이 기능의 목적이다.
- *  ★강도 슬라이더는 **둘**이다 (`backend/nai.py` 의 인페인트 절) — 한 값으로 합치지 말 것. */
+ *  ★강도 슬라이더는 **둘**이다 (`backend/nai.py` 의 인페인트 절) — 한 값으로 합치지 말 것.
+ *  ★★**Precise Reference 도 되살린다** (사용자 지시 2026-11-29). 서버가 `references` 를 줄 때만이다:
+ *    빈 목록이면 비우고, 키가 없으면(이 기능 전에 만든 그림) 화면의 레퍼런스를 그대로 둔다. */
 export async function applyRecordedBase(
   got: {
     image?: string;
@@ -228,10 +230,17 @@ export async function applyRecordedBase(
     strength?: number;
     noise?: number;
     inpaint_strength?: number;
+    references?: Omit<PreciseRef, "on">[];
   } | null,
   name: string,
 ) {
   const im = useImageInput.getState();
+  if (Array.isArray(got?.references)) {
+    const refs = got.references;
+    useImageInput.setState({ refs: refs.map((r) => ({ ...r, name: r.name ?? "", on: true })) });
+    im.setRefOn(refs.length > 0);
+    if (refs.length) useUi.getState().reveal("left", "ref", false);
+  }
   if (!got?.image) {
     if (im.baseImage) im.clearBase();
     return;
@@ -276,8 +285,8 @@ function applyMetaInner(m: ImageMeta, pick: MetaPick) {
 
   const block = (label: string, body?: string) =>
     /* ★★`src` 를 함께 담는다 — 그 그림이 실제로 쓴 글자다. 칩을 안 건드리면 다시 뽑을 때
-       **한 글자도 다르지 않게** 나간다 (`lib/blocks` 의 `Block.src`). */
-    body ? [makeBlock(label, [], { tags: parseSegs(body), src: body, open: true })] : [];
+       **한 글자도 다르지 않게** 나간다 (`lib/blocks` 의 `Block.src`). 앞뒤 공백까지다 (`Block.exact`). */
+    body ? [makeBlock(label, [], { tags: parseSegs(body), src: body, exact: true, open: true })] : [];
 
   const chars: Char[] = (m.characters ?? []).map((c, i) => ({
     id: `c${Date.now().toString(36)}${i}`,
