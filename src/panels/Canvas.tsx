@@ -37,6 +37,8 @@ import { bumpZoom, setZoom, usePreviewBox } from "../store/previewBox";
 import { applyMetaParams, applyMetaVibes } from "./GalleryMeta";
 import { hasMeta } from "../lib/metaApply";
 import { CharPositioner } from "./CharPositioner";
+import { ReviewGrid, ReviewSwitch } from "./ReviewGrid";
+import { useReviewOn } from "../lib/review";
 import { sendToEditor } from "../editor/sendTo";
 import { dockArea, observeSize, raiseMain, useFloat, useWin } from "../lib/floatWin";
 import { SplitButton } from "../app/FloatWindow";
@@ -82,6 +84,10 @@ export function Canvas() {
   );
 }
 
+/** 씬을 아무리 넓혀도 큰 그림 쪽에 남기는 크기 — 세로 모드는 폭, 아래 모드는 높이 (사용자 지시 2026-12-11: 안 보이게는 하지 않는다).
+ *  가운데 칸이 아주 좁으면 절반까지만 지킨다. 그 아래로는 씬이 설 자리가 없어진다 */
+const PREVIEW_MIN = "min(200px, 50%)";
+
 /** 씬 무대 — **고른 한 장**과 **씬 칸**을 함께 놓는다.
  *
  *  ★★놓는 방향이 둘이다 (사용자 지시 2026-08-22, `useUi.laneSide`):
@@ -98,11 +104,14 @@ export function Canvas() {
 function SceneStage() {
   const { laneHeight, setLaneHeight, laneWidth, setLaneWidth, laneSide } = useUi();
   const grip = useRef<HTMLDivElement>(null);
+  const laneBox = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
   const side = laneSide === "right";
   /** 앱 밖 창으로 분리했나 — 분리한 쪽은 그 창으로 보내는 줄만 남고, 남은 쪽이 가운데를 전부 쓴다 (`lib/floatWin`) */
   const previewOut = useFloat((s) => !!s.live.preview);
   const sceneOut = useFloat((s) => !!s.live.scene);
+  /** ★★검수 — 큰 그림 · 손잡이 · 씬을 통째로 카드 격자로 바꾼다 (`ReviewGrid`). 어느 쪽이든 분리했으면 꺼진다 */
+  const review = useReviewOn();
 
   /** 손잡이를 끄는 동안 크기를 따라 바꾼다 — 놓을 때 한 번만 저장한다(`commitLayout`) */
   const drag = (e: React.PointerEvent) => {
@@ -110,7 +119,8 @@ function SceneStage() {
     dragging.current = true;
     if (grip.current) grip.current.style.background = "var(--accent)";
     const p0 = side ? e.clientX : e.clientY;
-    const s0 = side ? laneWidth : laneHeight;
+    // ★씬은 자리가 모자라면 정해 둔 크기보다 작게 그려진다 (아래 `lane`) — **보이는 크기**에서 시작해야 끄는 만큼 움직인다
+    const s0 = side ? (laneBox.current?.offsetWidth ?? laneWidth) : (laneBox.current?.offsetHeight ?? laneHeight);
     // 씬은 오른쪽·아래에 있으므로 **거슬러 끌면 커진다**
     const move = (ev: PointerEvent) =>
       side ? setLaneWidth(s0 + (p0 - ev.clientX)) : setLaneHeight(s0 + (p0 - ev.clientY));
@@ -162,13 +172,17 @@ function SceneStage() {
     />
   );
 
+  /* ★★**씬은 자리가 모자라면 줄어든다** (`flexShrink: 1`, 사용자 지적 2026-12-11). 정해 둔 크기를 지키면 세로 모드에서는
+       손잡이가 왼쪽 끝까지 밀려 좌 패널의 폭 손잡이 **밑에** 깔려 되돌릴 수 없었고, 아래 모드에서는 씬의 아래쪽이 화면 밖으로
+       잘렸다. 큰 그림 쪽이 `PREVIEW_MIN` 을 늘 지킨다. */
   const lane = (
     <div
+      ref={laneBox}
       style={{
-        flexShrink: 0,
         display: "flex",
         minHeight: 0,
         minWidth: 0,
+        flexShrink: 1,
         ...(side ? { width: laneWidth } : { height: laneHeight }),
       }}
     >
@@ -197,23 +211,29 @@ function SceneStage() {
       </div>
     );
 
-  if (side)
+  if (review)
     return (
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "row" }}>
-        {/* 왼쪽 — 큰 그림과 그 아래 한 줄 */}
-        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          <ScenePreview />
-          <SceneActions />
-        </div>
-        {handle}
-        {lane}
+      <div key={laneSide} style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex" }}>
+        <ReviewGrid actions={(lb) => <SceneActions lightbox={lb} pad />} />
       </div>
     );
 
   return (
-    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-      <ScenePreview />
-      <SceneActions />
+    // ★`key` — 방향을 바꾸면 새로 매단다. 씬이 고른 장까지 다시 굴러간다
+    <div key={laneSide} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: side ? "row" : "column" }}>
+      {/* 큰 그림과 그 아래 한 줄 */}
+      <div
+        style={{
+          flex: 1,
+          ...(side ? { minWidth: PREVIEW_MIN, minHeight: 0 } : { minHeight: PREVIEW_MIN, minWidth: 0 }),
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
+        }}
+      >
+        <ScenePreview switcher />
+        <SceneActions />
+      </div>
       {handle}
       {lane}
     </div>
@@ -292,7 +312,16 @@ function PreviewStrip() {
  *
  *  ★싱글 화면이 없어지면서 갈 곳이 사라진 것들이라 여기로 옮겼다 (CLAUDE.md 의
  *    「시안에 없다고 지우면 안 되는 것이 있었다」 — 화면을 갈아 끼울 때마다 밟는 자리다). */
-function SceneActions({ floated, pad }: { floated?: boolean; pad?: boolean }) {
+function SceneActions({
+  floated,
+  pad,
+  lightbox,
+}: {
+  floated?: boolean;
+  pad?: boolean;
+  /** 검수 라이트박스의 줄 — 해상도는 라이트박스가 잰 값, 지우기는 라이트박스가 다음 그림으로 넘긴다 */
+  lightbox?: { dims: { w: number; h: number } | null; onRemove: () => void };
+}) {
   const tr = useI18n((s) => s.t);
   /** 씬을 오른쪽에 두는 모드인가 — 아래 여백이 그때만 필요하다 (반환 자리의 ★★주) */
   const vert = useUi((u) => u.laneSide === "right");
@@ -487,8 +516,8 @@ function SceneActions({ floated, pad }: { floated?: boolean; pad?: boolean }) {
         }
         onClone={cloneToNewTab}
         /* ★배율 조절 — 그림 위 겹침에서 이 줄의 **오른쪽**으로 (`ViewZoom` 머리 주석) */
-        right={<ViewZoom />}
-        dims={dims}
+        right={lightbox ? undefined : <ViewZoom />}
+        dims={lightbox ? lightbox.dims : dims}
         revealPath={`${ws}/${file}`}
         /* ★여러 장 골랐으면 **전부** (사용자 지시 2026-08-29) — 인핸스 대화상자는 원래 배치다 */
         onEnhance={() => setEnhance(many > 1 ? picked : [file])}
@@ -557,7 +586,7 @@ function SceneActions({ floated, pad }: { floated?: boolean; pad?: boolean }) {
                    (사용자 지적 2026-08-21). 규칙은 한 곳에만 둔다.
                  ★★미저장도 **같은 단추**다 (위 `un` 의 ★★주) — 미저장은 휴지통이 아니라 메모리에서
                    빠지므로 한 장일 때만 툴팁이 다르다. */
-              onClick={() => removeTakes()}
+              onClick={() => (lightbox ? lightbox.onRemove() : removeTakes())}
               /* ★★**문구를 코드에서 잇지 않는다** (사용자 지적 2026-08-26: *"코드에서 조합하는
                    툴팁이 존재해? 그럼 언어 대응이 안 되는 거 아니야?"*). 조각은 번역돼도
                    **잇는 기호와 어순은 코드에 박혀** 언어를 안 탄다. 갈래마다 열쇠 하나씩이다. */
@@ -589,7 +618,7 @@ function SceneActions({ floated, pad }: { floated?: boolean; pad?: boolean }) {
       />
     </div>
       {/* ★막힌 줄(`inert`) 밖이다. 고른 그림이 없어도 분리할 수 있어야 한다 */}
-      {!floated && <SplitButton area="preview" style={{ ...rowBtn, minWidth: 28, height: 26, justifyContent: "center", alignSelf: "flex-end" }} />}
+      {!floated && !lightbox && <SplitButton area="preview" style={{ ...rowBtn, minWidth: 28, height: 26, justifyContent: "center", alignSelf: "flex-end" }} />}
       {enhance && <EnhanceDialog files={enhance} onClose={() => setEnhance(null)} />}
     </div>
   );
@@ -714,7 +743,7 @@ function ViewZoom() {
   );
 }
 
-function ScenePreview() {
+function ScenePreview({ switcher }: { switcher?: boolean } = {}) {
   const tr = useI18n((s) => s.t);
   const win = useWin();
   /** 큰 그림을 카드 커버로 끄는 출발점 (`dir: "image"`) */
@@ -908,6 +937,8 @@ function ScenePreview() {
         position: "relative",
       }}
     >
+      {/* 「일반 | 검수」 — 큰 그림 자리의 왼쪽 위 (사용자 지시 2026-12-14). 분리한 창에는 없다 */}
+      {switcher && <ReviewSwitch overlay />}
       {/* ★★**무대**(그림이 실제로 그려지는 자리). 겉 상자는 여백·테두리를 들고, 재는 것은
           이 안쪽이다 — 두 모드가 **같은 자를 써야** 「꽉차게 = 100%」가 눈과 맞는다.
           ★넘치는 그림은 여기서 잘린다 (`overflow: hidden`). */}

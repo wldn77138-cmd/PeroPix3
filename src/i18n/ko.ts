@@ -440,6 +440,12 @@ export const ko: Dict = {
     /** 씬이 있는데 전부 잠겨 있으면 조용히 아무 일도 안 하던 자리 (v2 index.html:15905) */
     noScenes: "씬이 없습니다. 눌러서 씬을 추가하세요.",
     allLocked: "모든 씬이 잠겨 있습니다. 눌러서 새 씬을 추가하세요.",
+    /** 검수에서 뽑는 장 수 — 다시인 씬 · 빈 씬마다 씬당 장수만큼 (`lib/review`) */
+    reviewTimes: "다시 {n} × {p} = {t}장",
+    reviewTimesEmpty: "다시 {n} · 빈 씬 {e} × {p} = {t}장",
+    reviewTimesSeq: "다시 {n} × {p} × 인물 {c} = {t}장",
+    reviewTimesEmptySeq: "다시 {n} · 빈 씬 {e} × {p} × 인물 {c} = {t}장",
+    reviewNothing: "다시인 씬도, 빈 씬도 없습니다.",
     /** ★방금 끝난 배치가 **실제로 나간 값**. 예상과 같으면 숫자만, 다르면 둘 다 (`store/anlasMeter`) */
     /** ★요금 계산이 틀렸을 때만 뜬다. 맞을 때는 아무것도 안 띄운다 (`store/anlasMeter`) */
     costWrong: "요금 표시가 실제와 달랐습니다. {e} 로 보였는데 {a} 가 나갔습니다.",
@@ -735,7 +741,7 @@ export const ko: Dict = {
       editUndo: { k: "Ctrl + Z (편집 중)", v: "글 상자 안에서 되돌립니다" },
       pickMulti: { k: "Ctrl + 클릭", v: "씬에서 여러 장을 고릅니다" },
       pickRange: { k: "Shift + 클릭", v: "범위로 고릅니다" },
-      pickDelete: { k: "Delete / Backspace", v: "고른 장을 휴지통으로 보냅니다" },
+      pickDelete: { k: "Delete", v: "고른 장을 휴지통으로 보냅니다" },
       pickStar: { k: "S", v: "고른 장의 별표를 켜고 끕니다 (안 골랐으면 보고 있는 장)" },
       pickSave: { k: "Enter", v: "보고 있는 저장 안 된 그림을 파일로 저장합니다" },
       pickClear: { k: "Esc", v: "고른 것을 풉니다" },
@@ -1436,6 +1442,35 @@ export const ko: Dict = {
     undoText: "글 편집",
     undoImages: "그림 지우기",
     undoStar: "별표를 되돌렸습니다",
+    undoJudge: "통과 · 다시",
+  },
+
+  /** 생성 화면의 검수 (`panels/ReviewGrid`, 시안 `docs/review-mode-mockup.html`) */
+  review: {
+    normal: "일반",
+    review: "검수",
+    all: "전체",
+    pick: "통과",
+    retry: "다시",
+    comment: "코멘트 (to AI)",
+    unjudged: "미판정",
+    prevUn: "이전 미판정 씬",
+    nextUn: "다음 미판정 씬",
+    prev: "이전",
+    next: "다음",
+    noneUp: "위쪽에 미판정 씬이 더 없습니다",
+    noneDown: "아래쪽에 미판정 씬이 더 없습니다",
+    noneAny: "미판정 씬이 없습니다",
+    fresh: "새로",
+    /** 생성을 누르면 다시 뽑는 씬의 표시. 카드에 보이는 그림의 판정과 상관없이 씬에 붙는다 (`ReviewGrid` 의 `RedoTag`) */
+    redo: "씬 다시 생성",
+    picked: "통과 {a}/{b}",
+    allPicked: "전부 통과",
+    /** 미저장 중 통과한 그림을 한 번에 파일로 저장 (`ReviewGrid` 의 필터 줄) */
+    saveOk: "통과 {n}장 저장",
+    savedOk: "통과한 그림 {n}장을 저장했습니다",
+    prompt: "씬 프롬프트",
+    less: "접기",
   },
 
   scenes: {

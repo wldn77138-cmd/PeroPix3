@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api } from "../lib/backend";
 import { localTs, type Rec } from "../lib/takes";
 import type { Dropped } from "../lib/dropImages";
+import type { Judge } from "./workspace";
 
 /** **미저장 그림** — 「자동 저장」을 껐을 때 나온 결과 (v2 `auto_save` 이식 2026-08-18).
  *
@@ -54,6 +55,8 @@ export type PreviewTake = Rec & {
   /** 별표 — 저장된 그림은 `selection.starred` 에 경로로 적히지만 이것에는 경로가 없어 여기 든다.
    *  「저장」하면 `saveTake` 가 새 경로로 옮겨 적는다. */
   starred?: boolean;
+  /** 검수 판정 — 별표와 같은 까닭으로 여기 든다. 「저장」하면 `saveTake` 가 새 경로로 옮겨 적는다 */
+  judge?: Judge;
 };
 
 type S = {
@@ -67,9 +70,19 @@ type S = {
   discard: (files: string[]) => () => void;
   /** 여러 장의 별표를 켜고 끄고 **도로 되돌리는 함수**를 돌려준다 (`workspace.setStars` 의 되돌리기) */
   star: (files: string[], on: boolean) => () => void;
+  /** 그림마다의 검수 판정을 고친다 (`null` 은 지운다). 되돌리는 함수를 돌려준다 (`workspace.judgeScene`) */
+  judge: (patch: Record<string, Judge | null>) => () => void;
+  /** 「새로」 표시를 뗀다 (`workspace.clearNew`) */
+  clearNew: (files: string[]) => void;
   /** **파일로 저장** — 보통 생성과 같은 이름 규칙을 쓴다 (`/api/save-preview`).
    *  성공하면 그 미리보기는 목록에서 빠지고, 진짜 레코드가 그 자리를 잇는다. */
   save: (file: string) => Promise<Rec>;
+};
+
+/** 미저장 그림이 들어올 때 「새로」로 표시할지 묻는 곳 — `workspace` 가 건다 (이 파일이 그쪽을 부르면 순환이다) */
+let arrival: ((take: PreviewTake) => boolean) | null = null;
+export const onPreviewArrival = (fn: (take: PreviewTake) => boolean) => {
+  arrival = fn;
 };
 
 let seq = 1;
@@ -100,6 +113,7 @@ export const usePreviews = create<S>((set, get) => ({
         exclude_slot_number: !!m.exclude_slot_number,
       },
     };
+    if (arrival?.(take)) take.judge = "new";
     set({ items: [...get().items, take] });
     return take;
   },
@@ -126,6 +140,19 @@ export const usePreviews = create<S>((set, get) => ({
     return () => set({ items: get().items.map((x) => (before.has(x.file) ? { ...x, starred: before.get(x.file) } : x)) });
   },
 
+  judge(patch) {
+    const before = new Map(get().items.filter((x) => x.file in patch).map((x) => [x.file, x.judge]));
+    if (!before.size) return () => {};
+    set({ items: get().items.map((x) => (before.has(x.file) ? { ...x, judge: patch[x.file] ?? undefined } : x)) });
+    return () => set({ items: get().items.map((x) => (before.has(x.file) ? { ...x, judge: before.get(x.file) } : x)) });
+  },
+
+  clearNew(files) {
+    const touched = new Set(files);
+    if (!get().items.some((x) => touched.has(x.file) && x.judge === "new")) return;
+    set({ items: get().items.map((x) => (touched.has(x.file) && x.judge === "new" ? { ...x, judge: undefined } : x)) });
+  },
+
   async save(file) {
     const it = get().items.find((x) => x.file === file);
     if (!it) throw new Error(file);
@@ -145,6 +172,8 @@ export const usePreviews = create<S>((set, get) => ({
         exclude_slot_number: it.save.exclude_slot_number,
         enhance_of: it.enhance_of,
         seed: it.seed,
+        // ★뽑은 시각을 레코드에 남긴다. 저장한 시각을 쓰면 저장한 그림이 그 씬의 그림 차례에서 맨 뒤로 간다
+        ts: it.ts,
         // ★뽑을 때의 구조를 그대로 돌려보낸다 (위 `env` 의 ★주)
         env: it.env ?? null,
         inputs_key: it.inputs_key ?? null,
@@ -218,6 +247,9 @@ export function droppedOf(ws: string, file: string): Dropped {
     : { name: file.split("/").pop() ?? file, rel: `${ws}/${file}` };
 }
 
+/** 마지막에 합친 것 (`withPreviews` 의 ★) */
+let last: { records: Rec[]; previews: PreviewTake[]; ws: string; out: Rec[] } | null = null;
+
 /** 저장된 결과 + 미저장 그림을 **한 목록으로** 만든다.
  *
  *  ★섞는 자리를 여럿 두지 않는다 — 씬 줄과 큰 그림이 같은 목록을 봐야 휠로 넘기는 순서가
@@ -225,6 +257,11 @@ export function droppedOf(ws: string, file: string): Dropped {
  *  ★미저장은 **뒤에 붙는다** — 방금 나온 것이므로 줄에서는 맨 왼쪽에 선다 (줄은 뒤집는다). */
 export function withPreviews(records: Rec[], ws: string, previews: PreviewTake[]): Rec[] {
   if (!previews.length) return records;
+  // ★같은 것을 넣으면 **같은 배열**을 준다 — `takesOf` 가 배열마다 색인을 하나 든다 (`lib/takes` 의 ★★주).
+  //   그릴 때마다 새 배열이면 미저장 그림이 한 장만 있어도 색인을 매번 다시 만든다
+  if (last && last.records === records && last.previews === previews && last.ws === ws) return last.out;
   const mine = previews.filter((p) => p.ws === ws);
-  return mine.length ? [...records, ...mine] : records;
+  const out = mine.length ? [...records, ...mine] : records;
+  last = { records, previews, ws, out };
+  return out;
 }

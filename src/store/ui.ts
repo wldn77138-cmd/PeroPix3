@@ -231,10 +231,18 @@ type Persisted = {
    *  `right` 는 **세로 모드** — 큰 그림과 씬을 가운데에서 좌우로 양분한다. 세로로 긴 그림을
    *  뽑을 때 아래에 줄이 누우면 그림이 그만큼 작아지는데, 옆으로 보내면 높이를 다 쓴다. */
   laneSide: "bottom" | "right";
-  /** 세로 모드에서 **씬 기둥의 폭** — 머리 오른쪽 가장자리를 끌어 넓힌다 (사용자 지시 2026-11-10: 아래가 아니라 옆으로).
-   *  기둥은 썸네일보다 좁아지지 않는다 (0 이면 썸네일 폭 그대로). ★아래 모드의 줄 폭(`laneLineW`)과 값을 같이 쓰지 않는다.
-   *  ★예전에는 세로 모드의 머리 **높이**(`laneHeadH`)를 끌었다. 그 값은 이제 읽지 않는다 (높이는 줄 수가 정한다, `SceneCells` 의 `LINE_H`) */
-  laneColW: number;
+  /** ★★생성 화면을 **검수**로 쓰나 (사용자 결정 2026-12-14, 시안 `docs/review-mode-mockup.html`).
+   *  켜면 큰 그림과 씬이 빠지고 씬마다 카드 한 장인 격자가 가운데를 채운다 (`panels/ReviewGrid`). 생성 버튼은 다시인
+   *  씬과 빈 씬만 뽑는다 (`lib/review` 의 `reviewPlan`). 화면이나 씬을 앱 밖 창으로 분리해 두면 꺼진다 (`reviewOn`) */
+  review: boolean;
+  /** 검수 카드의 크기 — 카드 폭의 하한(px)이다. 카드는 남는 폭을 나눠 가지므로 이 값이 열 수를 정한다 (`lib/review` 의 `reviewCols`).
+   *  필터 줄의 − + 와 Ctrl+휠이 열 하나씩 바꾼다 (사용자 지시 2026-12-15) */
+  reviewCardW: number;
+  /** 세로 모드에서 씬 **줄마다의 높이**(px) — 가로 모드의 줄 폭(`laneLineW`)과 짝이다. 칸의 아래 경계를 끌어 바꾸고, 넣을 곳이 열쇠다.
+   *  없으면 기본값 (`laneLineHeight`).
+   *  ★끄는 축이 두 번 바뀌었다: 높이 → 기둥 폭(`laneColW`, 사용자 지시 2026-11-10) → 다시 높이 (사용자 지시 2026-12-11).
+   *    기둥 폭은 썸네일 폭이다. 옛 `laneColW` 는 읽지 않는다 */
+  laneLineH: Record<string, number>;
   /** ★★**작업 상태** — 화면을 어떻게 펴 두었나 (사용자 지시 2026-08-22).
    *
    *  새로고침해도, 탭을 옮겨도 **그대로 남는다.** 예전에는 카테고리 접힘이 모듈 변수에만
@@ -315,8 +323,10 @@ const DEFAULTS: Persisted = {
   editorSfx: { style: "impact", size: 150, text: "쾅", cat: "general", lang: "ko" },
   editorBg: "dark",
   laneSide: "bottom",
+  review: false,
+  reviewCardW: 220,
   laneWidth: 420,
-  laneColW: 0,
+  laneLineH: {},
   view: { cat: {}, fold: {}, tab: {}, hide: {}, frame: {}, pan: {} },
 };
 
@@ -427,7 +437,9 @@ type S = Persisted & {
   /** 그 방향에서 마지막에 고른 크기를 적어 둔다 */
   setSizeLast: (dir: "landscape" | "portrait" | "square", wh: [number, number]) => void;
   setLaneSide: (v: "bottom" | "right") => void;
-  setLaneColW: (n: number) => void;
+  setReview: (v: boolean) => void;
+  setReviewCardW: (n: number) => void;
+  setLaneLineH: (dest: string, n: number) => void;
   /** 작업 상태 한 칸을 적어 둔다 (`view` 주석) */
   setView: <K extends keyof S["view"]>(kind: K, id: string, v: S["view"][K][string]) => void;
   setLaneWidth: (n: number) => void;
@@ -475,9 +487,13 @@ type S = Persisted & {
  *    받게 되어, 보이는 칸만 그리는 최적화와 정면으로 부딪힌다). */
 export const LANE_MIN = 40;
 export const LANE_MAX = 256;
-/** 씬 줄 머리(그 씬의 프롬프트) 폭의 한계 */
 /** 씬 줄 폭의 하한 (가로 모드) */
 export const LINE_MIN = 90;
+/** 씬 줄 높이의 하한 (세로 모드) — 칩 한 줄 */
+export const LINE_H_MIN = 36;
+/** 세로 모드의 씬 줄 높이의 기본값 — 칩 두 줄 (칩 23 · 틈 4 · 입력칸 여백 8) */
+export const LINE_H = 60;
+/** 씬 줄의 폭(가로 모드)과 높이(세로 모드)의 상한 */
 export const HEAD_MAX = 560;
 
 export const useUi = create<S>((set, get) => ({
@@ -531,8 +547,7 @@ export const useUi = create<S>((set, get) => ({
    *  머리가 좁아지면 글이 줄바꿈으로 접히고, 그래도 모자라면 잘린다 — 큰 그림을 넓게 쓰려고
    *  줄이는 것이라 여기서 막지 않는다. */
   setLaneWidth: (n) => set({ laneWidth: Math.max(96, Math.round(n)) }),
-  // 세로 모드의 씬 기둥 폭 — 줄 폭과 같은 상한까지
-  setLaneColW: (n) => set({ laneColW: Math.min(HEAD_MAX, Math.max(0, Math.round(n))) }),
+  setLaneLineH: (dest, n) => set({ laneLineH: { ...get().laneLineH, [dest]: Math.min(HEAD_MAX, Math.max(LINE_H_MIN, Math.round(n))) } }),
   setView: (kind, id, v) => {
     const cur = get().view;
     if (cur[kind][id] === v) return;   // 같은 값이면 저장을 안 부른다
@@ -541,6 +556,14 @@ export const useUi = create<S>((set, get) => ({
   },
   setLaneSide: (v) => {
     set({ laneSide: v });
+    get().commitLayout();
+  },
+  setReview: (v) => {
+    set({ review: v });
+    get().commitLayout();
+  },
+  setReviewCardW: (n) => {
+    set({ reviewCardW: n });
     get().commitLayout();
   },
   // ★지금 보고 있는 모드의 몫만 바꾼다 (`PanelWidths` 의 ★★주)
@@ -729,7 +752,7 @@ export const useUi = create<S>((set, get) => ({
       laneHeight, artistH, artistOpen, artistColor, artistAlways, font, textScale, importPick, aiWidth, aiCollapsed,
       notifyDone, notifySound, notifyVolume, perSlot, curated, agentAuto, agentAskHard,
       tagSuggest, artistPrefix, weightHl, fmView, streamPreview, focusNewPending, saveFormat, enhanceLast, maskBrush, convertLast, editLast, editorBrush, editorText,
-      editorBubble, editorSfx, editorBg, sizeLast, laneSide, laneWidth, laneColW, view } = get();
+      editorBubble, editorSfx, editorBg, sizeLast, laneSide, review, reviewCardW, laneWidth, laneLineH, view } = get();
     try {
       localStorage.setItem(
         KEY,
@@ -777,8 +800,10 @@ export const useUi = create<S>((set, get) => ({
           editorBg,
           sizeLast,
           laneSide,
+          review,
+          reviewCardW,
           laneWidth,
-          laneColW,
+          laneLineH,
           view,
         }),
       );
@@ -836,3 +861,5 @@ export const flashStyle = (on: boolean): React.CSSProperties =>
 
 /** 가로 모드에서 그 줄의 폭 — 사용자가 끈 값, 없으면 기본값 (첫 줄이 베이스면 조금 넓다) */
 export const laneLineWidth = (w: Record<string, number>, dest: string): number => w[dest] ?? (dest === "base" ? 200 : 170);
+/** 세로 모드에서 그 줄의 높이 — 사용자가 끈 값, 없으면 기본값 */
+export const laneLineHeight = (h: Record<string, number>, dest: string): number => h[dest] ?? LINE_H;

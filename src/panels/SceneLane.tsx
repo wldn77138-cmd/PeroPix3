@@ -1,15 +1,14 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { DropLine } from "../components/DropLine";
 import { useGen } from "../store/gen";
 import { usePrompt } from "../store/prompt";
 import { runningPendingId, stepKey, useQueue } from "../store/queue";
-import { isGenerateKey, LANE_MAX, LANE_MIN, laneLineWidth, useUi } from "../store/ui";
+import { isGenerateKey, LANE_MAX, LANE_MIN, laneLineHeight, laneLineWidth, useUi } from "../store/ui";
 import { observeSize, onEveryWindow, useFloat } from "../lib/floatWin";
 import { SplitButton } from "../app/FloatWindow";
 import { allCells, useWs, takesOfScene, type Rec, type SceneCard, type Slot } from "../store/workspace";
 import { newestFirst } from "../lib/takes";
-import { cardLocked } from "../lib/sceneCards";
 import { applyCard } from "../lib/applyCard";
 import { TYPE } from "../styles/type";
 
@@ -17,11 +16,11 @@ import { imgUrl, recVer, thumbUrlOf } from "../lib/imgUrl";
 import { Icon } from "../components/Icon";
 import { Ratio, RATIO_LANDSCAPE, RATIO_PORTRAIT } from "../components/Ratio";
 import { kindColor } from "../cards/kindColor";
-import { LineChecklist, LineHead, LINE_H, LINE_HEAD_H, SceneCells, SCENE_W, VERT_NAME_H } from "./SceneCells";
-import { addLineDef, columnsOf, dropLineDef, type LineDef } from "../lib/sceneLines";
-import { pushUndo } from "../lib/undo";
+import { LineHead, LINE_HEAD_H, SceneCells, SCENE_W, VERT_NAME_H } from "./SceneCells";
+import { columnsOf, type LineDef } from "../lib/sceneLines";
+import { CardBannerButtons, iconBtn, SceneButtons, useCardLines } from "./SceneButtons";
 import { DropVeil } from "../cards/DropVeil";
-import { useDragSource, useDropZone } from "../cards/dragStore";
+import { useDragSource, useDropZone, type Dragging } from "../cards/dragStore";
 import { askThumb } from "../cards/thumbAsk";
 import { FittedImg } from "../cards/FittedImg";
 import { useThumbView } from "./PromptSections";
@@ -76,25 +75,25 @@ export function SceneLane() {
    *
    *  ★세로용 컴포넌트를 따로 만들지 않는다 — 같은 것에 **축만 넘긴다**(`vert`). 두 벌이면
    *    고칠 때마다 맞춰야 하고, 한쪽만 고쳐진 채로 남는다.
-   *  ★크기는 **모드마다 따로 기억한다** (`laneLineW` 가로 모드의 줄마다 폭 · `laneColW` 세로 모드의 기둥 폭) — 한 값을
+   *  ★크기는 **모드마다 따로 기억한다** (`laneLineW` 가로 모드의 줄마다 폭 · `laneLineH` 세로 모드의 줄마다 높이) — 한 값을
    *    나눠 쓰면 한쪽에서 끈 것이 다른 쪽을 엉뚱하게 두껍게 만든다.
    *  ★★씬 영역은 **표**다 (사용자 결정 2026-11-11, 시안 `docs/scene-lines-mockup3.html`): 가로 모드는 씬 = 행 · 줄 = 열이고
    *    그림이 오른쪽으로 이어진다. 세로 모드는 씬 = 열 · 줄 = 행이고 그림이 아래로 쌓인다. 줄 구성은 카드가 정한다 (`lib/sceneLines`).
-   *  ★세로 모드의 줄 높이는 고정이다 (`LINE_H`). 끄는 것은 기둥 폭이다 (사용자 지시 2026-11-10: 아래가 아니라 옆으로) */
+   *  ★세로 모드에서 끄는 것은 줄 높이다 (사용자 지시 2026-12-11: 옆이 아니라 아래로). 기둥 폭은 썸네일 폭이다 */
   const vert = laneSide === "right";
   /** 줄마다의 폭 (가로 모드) */
   const lineW = useUi((u) => u.laneLineW);
+  /** 줄마다의 높이 (세로 모드) */
+  const lineH = useUi((u) => u.laneLineH);
   /** ★프롬프트를 접었나 (사용자 지시 2026-11-11) — 접으면 씬 이름과 그림만 남는다 */
   const fold = useUi((u) => u.lanePromptFold);
   /** 씬 머리의 **그 축 크기** — 아래 모드면 폭(씬 칸 + 줄 칸 + 경계선), 세로 모드면 높이(씬 칸 + 줄 칸 + 경계선). 카드마다 줄이 달라 카드마다 잰다 */
   const headOf = (k: { dest?: string; lines?: LineDef[] }): number => {
     const cols = fold ? [] : columnsOf(k);
     return vert
-      ? VERT_NAME_H + cols.length * LINE_H + 1
+      ? VERT_NAME_H + cols.reduce((n, c) => n + laneLineHeight(lineH, c.dest), 0) + 1
       : SCENE_W + SCENE_THUMB_COLUMN_WIDTH + cols.reduce((n, c) => n + laneLineWidth(lineW, c.dest), 0) + 1;
   };
-  /** 세로 모드의 씬 기둥 폭 — 머리 오른쪽 가장자리를 끌어 넓힌다 (`useUi.laneColW`). 썸네일보다 좁아지지 않는다 */
-  const colw = useUi((u) => u.laneColW);
   /** 전역 키 임자는 한 번만 매다므로(`window`) 축은 ref 로 읽는다 */
   const vertRef = useRef(vert);
   vertRef.current = vert;
@@ -206,8 +205,12 @@ export function SceneLane() {
     },
   });
 
-  // 스크롤·크기가 바뀌면 보이는 구간을 다시 잰다 (rAF 로 한 번만)
-  useEffect(() => {
+  /* 스크롤·크기가 바뀌면 보이는 구간을 다시 잰다 (rAF 로 한 번만).
+     ★★처음 한 번은 **화면에 그려지기 전에** 잰다 (`useLayoutEffect`, 사용자 지적 2026-12-11: *"보이는 이미지보다
+       더 많이 로드하는 거 같음"*). 그린 다음에 재면 그 한 프레임이 폭을 몰라 씬마다 앞 24장을 통째로 불렀다
+       (실측: 보이는 것 15장에 요청 96건). */
+  const isSet = tab?.kind === "sceneGroup";   // ★이 줄은 씬 그룹일 때만 그려진다 — 나중에 그려지면 그때 건다
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     let raf = 0;
@@ -227,7 +230,7 @@ export function SceneLane() {
       ro.disconnect();
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [vert]);
+  }, [vert, isSet]);
 
   /** ★슬롯 자리를 잡아 **좌우로 끈다** (사용자 지시 2026-08-14).
    *
@@ -253,7 +256,7 @@ export function SceneLane() {
       //   여기서 잡으면 그림을 끄는 동안 줄이 함께 밀린다 (사용자 지적 2026-08-18).
       //   ★이 리스너는 **네이티브**라 React 핸들러의 `stopPropagation` 으로는 못 막는다
       //     (네이티브 전파가 React 의 합성 이벤트보다 먼저 지나간다). 여기서 걸러야 한다.
-      // ★세로 모드의 기둥 폭 손잡이도 줄 안에 있다 — 여기서 잡으면 폭 끌기가 줄 스크롤로 샌다
+      // ★크기 손잡이도 줄 안에 있다 — 여기서 잡으면 크기 끌기가 줄 스크롤로 샌다
       if (t.closest("[data-scene-head], [data-card-grip], [data-take], [data-head-grip], input, textarea, select, [contenteditable='true']")) return;
       from = { x: e.clientX, y: e.clientY, sx: el.scrollLeft, sy: el.scrollTop };
       moved = false;
@@ -518,7 +521,8 @@ export function SceneLane() {
           .catch((err) => toast(String(err), "warn"));
         return;
       }
-      if (e.key === "Delete" || e.key === "Backspace") {
+      // ★Backspace 로는 안 지운다 (사용자 지시 2026-12-14). Delete 하나다
+      if (e.key === "Delete") {
         /* ★★고른 **한 장**도 Del 로 지운다 (사용자 지시 2026-08-19), 여러 장을 골랐으면
            **전부**. 지운 뒤에는 **오른쪽 장**으로 옮겨 간다 (없으면 왼쪽) — 줄은 최신이
            왼쪽이라 오른쪽이 '그 다음으로 옛것'이다.
@@ -1021,7 +1025,6 @@ export function SceneLane() {
               <DropLine on={lane.drop?.kind === "card" && lane.drop.index === ci} vert={vert} />
               <CardGroup
                 vert={vert}
-                colw={colw}
                 chars={chars}
                 card={card}
                 groupId={tab.id}
@@ -1054,6 +1057,7 @@ export function SceneLane() {
                 headw={headOf(card)}
                 fold={fold}
                 lineW={(d) => laneLineWidth(lineW, d)}
+                lineH={(d) => laneLineHeight(lineH, d)}
                 typingLine={typingLine}
                 base={base}
                 ws={ws}
@@ -1079,19 +1083,7 @@ export function SceneLane() {
                 onEditName={onEditName}
                 onStepField={stepField}
                 onDragSave={(e) =>
-                  startDrag(e, {
-                    dir: "save",
-                    kind: "posesets",
-                    card: {
-                      id: "",
-                      name: card.name,
-                      color: kindColor("posesets"),
-                      // ★줄 구성도 함께 담는다 — 덱에서 꺼내 얹어도 같은 씬이어야 한다 (`lib/sceneLines`)
-                      dest: card.dest,
-                      lines: card.lines,
-                      cells: card.cells.map((c) => ({ name: c.name, blocks: c.blocks, lineBlocks: c.lineBlocks })),
-                    },
-                  }, undefined, () => setCard(tab.id, card.id, { folded: !card.folded }))
+                  startDrag(e, sceneCardSave(card), undefined, () => setCard(tab.id, card.id, { folded: !card.folded }))
                 }
                 folded={!!card.folded}
                 onFold={() => setCard(tab.id, card.id, { folded: !card.folded })}
@@ -1262,6 +1254,24 @@ export function SceneLane() {
   );
 }
 
+/** 씬 카드를 덱에 **씬 세트 카드로 저장**하는 끌기 — 배너를 끌면 이것이다 (역드래그).
+ *  ★검수 화면의 배너도 같은 것을 쓴다 (`panels/ReviewGrid`). 담는 것을 두 곳에 적으면 한쪽만 낡는다 */
+export function sceneCardSave(card: SceneCard): Dragging {
+  return {
+    dir: "save",
+    kind: "posesets",
+    card: {
+      id: "",
+      name: card.name,
+      color: kindColor("posesets"),
+      // ★줄 구성도 함께 담는다 — 덱에서 꺼내 얹어도 같은 씬이어야 한다 (`lib/sceneLines`)
+      dest: card.dest,
+      lines: card.lines,
+      cells: card.cells.map((c) => ({ name: c.name, blocks: c.blocks, lineBlocks: c.lineBlocks })),
+    },
+  };
+}
+
 /** 한 장의 주소 — ★**미저장이면 파일이 없으므로 data URL 이다** (`store/previews.ts`).
  *  서버 주소를 만들면 조용히 깨진 그림이 된다 (파일 이름이 표식이라 404 조차 아니다).
  *  ★규칙을 한 곳에 둔다 — 줄의 칸 · PIP · 끄는 잔상이 같은 판정을 써야 한다. */
@@ -1323,10 +1333,10 @@ type GroupProps = {
   fold: boolean;
   /** 가로 모드에서 그 줄의 폭 (`useUi.laneLineW`) */
   lineW: (dest: string) => number;
+  /** 세로 모드에서 그 줄의 높이 (`useUi.laneLineH`) */
+  lineH: (dest: string) => number;
   /** 바로 칠 줄 — `typingId` 의 씬에서 (`""` 는 첫 줄) */
   typingLine: string;
-  /** 세로 모드의 기둥 폭 (`useUi.laneColW`) — 썸네일 폭보다 좁으면 썸네일 폭이다 */
-  colw: number;
   card: SceneCard;
   /** 이 카드가 든 탭 — 머리에 건 그림을 어디에 적을지 (`askThumb`) */
   groupId: string;
@@ -1395,12 +1405,17 @@ const BANNER_ROW_W = 293;
 /** 카드 줄 앞의 여백 — 카드가 왼쪽 벽에 붙지 않게 (가로 모드). 머리 폭 손잡이가 이 값으로 경계선을 찾는다 */
 const LANE_LEAD = 8;
 
-/** ★★크기 손잡이 (사용자 지시 2026-11-10: 커서를 올리면 선 강조). 잡히는 넓이는 7px 이고, 커서를 올리거나 끄는 동안
- *  **경계선 자리**에 강조색 선이 선다. 화면 기준 `left` 는 경계선 픽셀이다 (손잡이는 그 좌우 3px 씩 더 잡는다).
- *  `from` 은 끌기 시작할 때의 크기, `onSize` 는 끄는 동안 새 크기 — 손을 떼면 화면 배치를 저장한다 */
-function SizeGrip(p: { mark: string; left?: number; right?: number; from: () => number; onSize: (n: number) => void; z?: number }) {
+/** 세로 모드에서 아무리 긴 머리라도 남겨 두는 그림 쪽의 높이 — 머리 아래쪽 경계(크기 손잡이)가 화면 밖에 갇히지 않게 */
+const HEAD_ROOM = 48;
+
+/** ★★줄 하나의 크기 손잡이 (사용자 지시 2026-11-10: 커서를 올리면 선 강조). 잡히는 넓이는 7px 이고, 커서를 올리거나 끄는 동안
+ *  **경계선 자리**에 강조색 선이 선다. 가로 모드는 칸의 오른쪽 경계선(폭), 세로 모드는 아래 경계선(높이)이다.
+ *  크기는 넣을 곳마다 하나라 카드가 달라도 같은 줄은 같이 움직인다 (`useUi.laneLineW` · `laneLineH`).
+ *  ★경계선은 다음 칸의 테두리(또는 머리의 테두리)라 칸 밖 첫 픽셀이다. 손잡이의 가운데가 그 픽셀이 되게 4px 밖으로 뺀다.
+ *  `size` 는 지금 보이는 크기다 — 끌기 시작할 때의 값을 기준으로 움직이고, 손을 떼면 화면 배치를 저장한다 */
+function LineGrip({ dest, size, vert }: { dest: string; size: number; vert?: boolean }) {
   const [hot, setHot] = useState(false);
-  const drag = useRef<{ x: number; w: number } | null>(null);
+  const drag = useRef<{ at: number; size: number } | null>(null);
   const end = (e: React.PointerEvent) => {
     drag.current = null;
     useUi.getState().commitLayout();
@@ -1408,45 +1423,40 @@ function SizeGrip(p: { mark: string; left?: number; right?: number; from: () => 
   };
   return (
     <div
-      data-head-grip={p.mark}
+      data-head-grip={`line-${dest}`}
       onPointerEnter={() => setHot(true)}
       onPointerLeave={() => { if (!drag.current) setHot(false); }}
       onPointerDown={(e) => {
         e.stopPropagation();
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        drag.current = { x: e.clientX, w: p.from() };
+        drag.current = { at: vert ? e.clientY : e.clientX, size };
       }}
       onPointerMove={(e) => {
         const g = drag.current;
-        if (g) p.onSize(g.w + (e.clientX - g.x));
+        if (!g) return;
+        const ui = useUi.getState();
+        const n = g.size + ((vert ? e.clientY : e.clientX) - g.at);
+        if (vert) ui.setLaneLineH(dest, n);
+        else ui.setLaneLineW(dest, n);
       }}
       onPointerUp={end}
       onPointerCancel={end}
       onClick={(e) => e.stopPropagation()}
       style={{
         position: "absolute",
-        top: 0,
-        bottom: 0,
-        width: 7,
-        zIndex: p.z ?? 6,
-        cursor: "col-resize",
-        ...(p.left !== undefined ? { left: p.left - 3 } : { right: (p.right ?? 0) - 3 }),
+        zIndex: 6,
+        ...(vert
+          ? { left: 0, right: 0, bottom: -4, height: 7, cursor: "row-resize" }
+          : { top: 0, bottom: 0, right: -4, width: 7, cursor: "col-resize" }),
       }}
     >
       <span
         data-head-grip-line={hot ? "on" : undefined}
-        style={{ position: "absolute", top: 0, bottom: 0, left: 2, width: 3, borderRadius: 2, background: hot ? "var(--accent)" : "transparent", transition: "background 0.12s", pointerEvents: "none" }}
+        style={{ position: "absolute", ...(vert ? { left: 0, right: 0, top: 2, height: 3 } : { top: 0, bottom: 0, left: 2, width: 3 }), borderRadius: 2, background: hot ? "var(--accent)" : "transparent", transition: "background 0.12s", pointerEvents: "none" }}
       />
     </div>
   );
 }
-/** 가로 모드에서 줄 하나의 폭 손잡이 — 그 칸의 오른쪽 경계선이다. 폭은 넣을 곳마다 하나라 카드가 달라도 같은 줄은 같이 움직인다 (`useUi.laneLineW`).
- *  ★경계선은 다음 칸의 왼쪽 테두리(또는 머리의 오른쪽 테두리)라 칸 밖 첫 픽셀이다 — `right: -1` 이 그 픽셀의 가운데다 */
-function LineGrip({ dest, w }: { dest: string; w: number }) {
-  return <SizeGrip mark={`line-${dest}`} right={-1} from={() => w} onSize={(n) => useUi.getState().setLaneLineW(dest, n)} />;
-}
-/** 재기 전에도 썸네일을 부르는 줄 수 — 맨 위가 한 박자 비어 보이지 않게 (`SceneRow` 의 ★★주) */
-const EAGER_ROWS = 4;
 /** ★자르지 않고 **끝만 부드럽게 뺀다** — 잘라 두면 줄 가운데서 뚝 끊긴 것처럼 보인다 */
 const HEAD_FADE = "linear-gradient(90deg, #000 0 72%, transparent 100%)";
 /** 세로 띠의 같은 빠짐 — 위에서 아래로 */
@@ -1464,7 +1474,6 @@ function CardGroup(p: GroupProps) {
   /** 이름을 그 자리에서 고치는 중 — `null` 이면 아니다 (프롬프트 카드와 같은 방식) */
   /** 이름 고치기 — ★규칙은 **앱에 하나**다 (`useRename`): 단추를 다시 누르면 저장하고 끝 */
   const rename = useRename(p.card.name, (v) => p.onPatch({ name: v }));
-  const locked = cardLocked(p.card);
   /** ★블록과 **같은 포인터 드래그**로 순서를 바꾼다 — HTML5 드래그를 쓰면 안의 칩을
    *  끄는 순간 씬이 딸려 끌리고, WebView2 가 그걸 파일 드롭으로 가로챈다.
    *  ★판은 **줄 전체**다 (`useLaneReorder`) — 카드를 넘어 씬을 옮길 수 있어야 하고,
@@ -1474,24 +1483,12 @@ function CardGroup(p: GroupProps) {
    *  몸짓이다: 생성물을 끌어다 놓으면 자리 잡는 창이 뜨고, 고른 자리가 카드에 남는다.
    *  ★그림 바이트는 굽지 않는다 — 창구는 `askThumb` 하나이고 굳히는 것은 `App` 이 한다. */
   const headThumb = useThumbView(p.card.thumb ?? null);
-  /* ★★줄 구성은 **카드가 정한다** (사용자 결정 2026-11-11, `lib/sceneLines`) — 더하고 · 넣을 곳을 바꾸고 · 빼는 것이 전부 카드를 고친다 */
-  const cols = columnsOf(p.card);
-  /** 표 머리(가로 모드의 열 머리 · 세로 모드의 줄 이름 칸)를 세우나 — 프롬프트를 펼쳐 두고 **칸이 둘 이상**일 때.
-   *  ★한 칸뿐이면 머리 대신 **카드 배너**의 드롭다운에서 넣을 곳을 고른다 (사용자 결정 2026-11-11:
-   *    고를 곳 하나 때문에 표 머리가 한 줄을 통째로 차지했다) */
-  const single = cols.length === 1;
+  /* ★★줄 구성은 **카드가 정한다** (사용자 결정 2026-11-11, `lib/sceneLines`) — 더하고 · 넣을 곳을 바꾸고 · 빼는 것이 전부 카드를 고친다 (`useCardLines`).
+     ★표 머리(가로 모드의 열 머리 · 세로 모드의 줄 이름 칸)는 프롬프트를 펼쳐 두고 **칸이 둘 이상**일 때 선다.
+       한 칸뿐이면 머리 대신 **카드 배너**의 드롭다운에서 넣을 곳을 고른다 (사용자 결정 2026-11-11:
+       고를 곳 하나 때문에 표 머리가 한 줄을 통째로 차지했다) */
+  const { cols, single, retarget, removeLine } = useCardLines(p.card, p.onPatch);
   const showHeads = !p.fold && !single;
-  const addLine = (dest: string) => p.onPatch({ lines: addLineDef(p.card, dest) });
-  const retarget = (col: LineDef, dest: string) =>
-    col.id
-      ? p.onPatch({ lines: (p.card.lines ?? []).map((l) => (l.id === col.id ? { ...l, dest } : l)) })
-      : p.onPatch({ dest: dest === "base" ? undefined : dest });
-  const removeLine = (col: LineDef) => {
-    const before = { lines: p.card.lines, cells: p.card.cells };
-    // ★빼면 그 줄의 블록도 씬마다 빠진다 — `Ctrl+Z` 로 줄과 블록을 함께 되돌린다
-    pushUndo(t("scenes.lineRemove"), () => p.onPatch(before), `scene-${p.card.cells[0]?.id ?? p.card.id}`);
-    p.onPatch(dropLineDef(p.card, p.card.cells, col.id));
-  };
   /** 가로 모드의 배너 폭 — **보이는 씬 영역의 폭**이다. 배경(카드 색·그림)이 그 폭을 다 덮는다.
    *  ★★카드의 칸 수를 따르지 않는다 (사용자 지적 2026-11-16: 머리 폭을 따르던 때는 칸이 하나인 카드와
    *    여럿인 카드의 배너 길이·버튼 자리가 서로 달라, 접어 둔 카드들이 들쭉날쭉했다).
@@ -1504,7 +1501,11 @@ function CardGroup(p: GroupProps) {
   const rowW = Math.min(BANNER_ROW_W, bannerW);
   /** ★세로 모드에서 펼친 씬의 줄 높이 — 줄 이름 칸과 다른 씬의 칸이 이 높이에 맞춘다 (`SceneCells` 의 `onLineHs`) */
   const [vhs, setVhs] = useState<number[] | null>(null);
-  const heights = cols.map((_, k) => Math.max(LINE_H, vhs?.[k] ?? 0));
+  const heights = cols.map((c, k) => Math.max(p.lineH(c.dest), vhs?.[k] ?? 0));
+  /** ★세로 모드의 머리(sticky)가 붙는 자리. 머리가 보이는 높이를 넘으면 위로 그만큼 밀려 올라간 뒤에 붙는다 —
+   *  0 에 붙이면 머리 아래쪽 경계(크기 손잡이)와 그림이 화면 밖에 갇혀 높이를 되돌릴 수 없다 */
+  const headH = VERT_NAME_H + (p.fold ? 0 : heights.reduce((n, h) => n + h, 0)) + 1;
+  const stickTop = p.view.w ? Math.min(0, p.view.w - headH - HEAD_ROOM) : 0;
   const headDrop = useDropZone({
     id: `scene-card-thumb-${p.card.id}`,
     kind: "image",
@@ -1769,85 +1770,8 @@ function CardGroup(p: GroupProps) {
               gap: 2,
             }}
           >
-            {/* ★한 칸뿐인 카드의 넣을 곳 — 「적용 대상 추가」 왼쪽 (칸이 둘 이상이면 표 머리로 옮겨 간다) */}
-            {!p.fold && !p.folded && single && (
-              /* ★누르기를 여기서 멈춘다 — 목록 항목은 버튼이 아니라서(body 에 뜨지만 React 이벤트는 이리 올라온다) 배너의 「누르면 접기」에 닿는다 */
-              <span data-banner-dest={p.card.id} onPointerDown={(e) => e.stopPropagation()} style={{ display: "flex", minWidth: 0, ...(p.vert ? { marginBottom: 2, writingMode: "vertical-rl" as const } : { marginRight: 2 }) }}>
-                <LineHead banner vert={p.vert} set={p.card} col={cols[0]} chars={p.chars} onRetarget={(d) => retarget(cols[0], d)} onRemove={() => removeLine(cols[0])} />
-              </span>
-            )}
-            {/* ★줄 추가 — 넣을 곳을 골라 카드에 줄을 더한다 (카드의 씬 전부에 빈 줄이 생긴다, `lib/sceneLines`).
-                접혀 있으면 안 보인다 — 더해도 보이는 것이 없다 */}
-            {!p.fold && !p.folded && (
-              <LineChecklist
-                mark={p.card.id}
-                set={p.card}
-                chars={p.chars}
-                onAdd={addLine}
-                onRemove={removeLine}
-                icon={Icon.lineAdd}
-                style={bannerBtn}
-              />
-            )}
-            <button
-              data-card-rename={p.card.id}
-              data-tip={t("cards.rename")}
-              onPointerDown={(e) => e.stopPropagation()}
-              {...rename.btnProps}
-              style={bannerBtn}
-            >
-              {Icon.pencil}
-            </button>
-            <button
-              data-card-lock={p.card.id}
-              data-on={locked ? "" : undefined}
-              disabled={!p.card.cells.length}
-              onClick={() => p.onPatch({ locked: !locked })}
-              data-tip={t(locked ? "scenes.unlockCard" : "scenes.lockCard")}
-              style={{ ...bannerBtn, color: locked ? "var(--warn)" : "rgba(255,255,255,0.72)" }}
-            >
-              {/* ★블록의 켜기/끄기와 **같은 모양**이다 (사용자 지시 2026-08-16) —
-                  "이번 생성에서 뺀다"는 뜻이 같으므로 생김새도 같아야 한다.
-                  ★잠김 = **꺼짐**이다 (자물쇠와 반대로 읽히지 않게) */}
-              {locked ? Icon.dotOff : Icon.dotOn}
-            </button>
-            <button
-              data-card-remove={p.card.id}
-              /* ★★**생성물이 화면에서 사라지는 삭제는 전부 묻는다** (사용자 지시 2026-08-19).
-                 카드를 빼면 그 안의 씬이 통째로 빠지므로, 씬 하나를 지우는 것보다 범위가 넓다.
-               ★★**그림도 함께 휴지통으로 보내고, 되돌리기는 주지 않는다**
-                 (사용자 지시 2026-08-22: *"카드 삭제도 마찬가지. … 카드는 들고있는게 많아서
-                 그냥 지우면 복구 안해주는 쪽으로 처리."*).
-                 예전에는 파일이 남아 **앱에서 볼 길이 없는 그림**이 쌓였고, 게다가 지운 뒤
-                 `Ctrl+Z` 를 누르면 카드가 아니라 **엉뚱한 것**이 되살아났다
-                 (사용자 지적: *"카드 말고 다른 슬롯에서 지운 이미지가 복구됨"*).
-                 그래서 로그를 비운다 — 되돌릴 수 없는 일 뒤에 로그가 남아 있으면 그런 일이 난다. */
-              /* ★★**한 벌은 스토어에 있다** (`removeAt`, 2026-08-24) — 그림 모으기·휴지통·
-                   로그 비우기가 전부 그리로 갔다. 여기서는 **묻기만** 한다.
-                   조수도 같은 함수를 부르고, 묻는 방식만 승인 카드로 다르다. */
-              onClick={() => {
-                const target = { kind: "sceneCard" as const, groupId: p.groupId, cardId: p.card.id };
-                void (async () => {
-                  const plan = useWs.getState().planRemove(target);
-                  if (plan.blocked) return;
-                  if (
-                    plan.files.length &&
-                    !(await ask({
-                      title: t("scenes.removeCardConfirm", { name: p.card.name, c: plan.inner, n: plan.files.length }),
-                      body: t("scenes.removeConfirmBody"),
-                      ok: t("common.delete"),
-                      cancel: t("common.cancel"),
-                    }))
-                  )
-                    return;
-                  await useWs.getState().removeAt(target);
-                })();
-              }}
-              data-tip={t("scenes.removeCard")}
-              style={bannerBtn}
-            >
-              {Icon.close12}
-            </button>
+            {/* ★버튼은 검수와 한 벌이다 (`SceneButtons`) */}
+            <CardBannerButtons card={p.card} groupId={p.groupId} chars={p.chars} vert={p.vert} fold={p.fold} rename={rename} onPatch={p.onPatch} />
           </div>
           </div>
         </div>
@@ -1880,7 +1804,7 @@ function CardGroup(p: GroupProps) {
                 style={{ position: "relative", width: p.lineW(col.dest), flexShrink: 0, minWidth: 0, display: "flex", alignItems: "center", padding: "0 2px", borderLeft: "1px solid var(--line-soft)" }}
               >
                 <LineHead set={p.card} col={col} chars={p.chars} onRetarget={(d) => retarget(col, d)} onRemove={() => removeLine(col)} />
-                <LineGrip dest={col.dest} w={p.lineW(col.dest)} />
+                <LineGrip dest={col.dest} size={p.lineW(col.dest)} />
               </div>
             ))}
           </div>
@@ -1898,13 +1822,14 @@ function CardGroup(p: GroupProps) {
             펼친 씬이 글만큼 자라면 그 높이를 받아 함께 자란다 (`vhs`). 씬 머리처럼 위에 붙는다(sticky) */}
         {showHeads && p.vert && (
           <div data-line-heads={p.card.id} style={{ flexShrink: 0, width: SCENE_W, borderRight: "1px solid var(--line)", background: "var(--panel)" }}>
-            <div style={{ position: "sticky", top: 0, zIndex: 3, background: "var(--panel)", borderBottom: "1px solid var(--line)" }}>
+            <div style={{ position: "sticky", top: stickTop, zIndex: 3, background: "var(--panel)", borderBottom: "1px solid var(--line)" }}>
               <div style={{ height: VERT_NAME_H, display: "flex", alignItems: "center", padding: "0 var(--sp-3)", fontSize: "var(--text-2xs)", color: "var(--ink-faint)" }}>
                 {t("scenes.lineCol")}
               </div>
               {cols.map((col, k) => (
-                <div key={col.id || "main"} style={{ height: heights[k], display: "flex", alignItems: "flex-start", padding: "5px 2px", borderTop: "1px solid var(--line-soft)", minWidth: 0 }}>
+                <div key={col.id || "main"} style={{ position: "relative", height: heights[k], display: "flex", alignItems: "flex-start", padding: "5px 2px", borderTop: "1px solid var(--line-soft)", minWidth: 0 }}>
                   <LineHead set={p.card} col={col} chars={p.chars} onRetarget={(d) => retarget(col, d)} onRemove={() => removeLine(col)} />
+                  <LineGrip dest={col.dest} size={heights[k]} vert />
                 </div>
               ))}
             </div>
@@ -1913,7 +1838,7 @@ function CardGroup(p: GroupProps) {
         {p.card.cells.map((c, i) => (
           <Fragment key={c.id}>
             <DropLine on={sceneAt === i} vert={p.vert} />
-            <SceneRow {...p} cell={c} index={i} grip={p.gripOf("scene", c.id)} heights={heights} onLineHs={setVhs} />
+            <SceneRow {...p} cell={c} index={i} grip={p.gripOf("scene", c.id)} heights={heights} stickTop={stickTop} onLineHs={setVhs} />
           </Fragment>
         ))}
         {/* 이 카드의 **끝**에 놓을 때 — ★★자리는 **마지막 씬 바로 뒤**이지 「씬 추가」 뒤가
@@ -1942,6 +1867,8 @@ function SceneRow(
     grip: ReturnType<ReturnType<typeof useLaneReorder>["gripProps"]>;
     /** 세로 모드 — 줄마다의 높이 (카드가 맞춘 것) */
     heights: number[];
+    /** 세로 모드 — 머리가 붙는 자리 (`CardGroup` 의 `stickTop`) */
+    stickTop: number;
     /** 세로 모드에서 펼친 씬이 잰 줄 높이를 카드에 알린다 */
     onLineHs: (hs: number[] | null) => void;
   },
@@ -1966,12 +1893,11 @@ function SceneRow(
   const from = p.view.w
     ? Math.max(0, Math.floor((p.view.x - p.headw - 8) / STEP) - 2)
     : 0;
-  /* ★아직 재기 전(첫 프레임)에는 **앞쪽 한 줌만** 그린다. 예전에는 전부(`total`) 그렸는데,
-     장이 수백인 씬에서는 그 한 프레임에 썸네일을 수백 장 부르게 된다 (`lazy` 를 걷어낸 뒤로는
-     실제로 전부 나간다). 재고 나면 바로 아래 구간으로 좁혀진다 — 자리는 `lead`·`tail` 이 지킨다. */
+  /* ★아직 재기 전에는 **앞쪽 몇 칸만** 둔다 — 자리는 `lead`·`tail` 이 지킨다. 재는 것은 화면에 그려지기 전이라
+     (`SceneLane` 의 `useLayoutEffect`) 보통은 이 프레임이 눈에 안 보인다. */
   const to = p.view.w
     ? Math.min(total, Math.ceil((p.view.x + p.view.w - p.headw - 8) / STEP) + 2)
-    : Math.min(total, 24);
+    : Math.min(total, 8);
   const lead = from > 0 ? from * STEP - GAP : 0;
   const tail = total - to > 0 ? (total - to) * STEP - GAP : 0;
   const patchCell = (patch: Partial<Slot>) =>
@@ -1987,12 +1913,16 @@ function SceneRow(
      ★★`loading="lazy"` 로 되돌리지 말 것 — 그쪽은 브라우저가 검사 자체를 미뤄 커서를 올려야
        받아 오는 결함이 있었다 (아래 `<img>` 의 ★★주). 여기서는 관찰자를 우리가 걸어 **첫 판정을
        우리 손으로** 받는다.
-     ★앞의 몇 줄은 재기 전에도 그린다 — 판정이 한 박자 늦어도 맨 위가 비어 보이지 않게. */
+     ★첫 판정은 **화면에 그려지기 전에** 직접 잰다 — 관찰자의 첫 답은 한 프레임 늦어 맨 위가 비어 보인다.
+       예전에는 그것을 막으려고 앞의 네 줄을 무조건 그렸고, 안 보이는 줄의 썸네일까지 불렀다. */
   const rowBox = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(p.offset + p.index < EAGER_ROWS);
-  useEffect(() => {
+  const [near, setNear] = useState(false);
+  useLayoutEffect(() => {
     const el = rowBox.current;
     if (!el) return;
+    const r = el.getBoundingClientRect();
+    const box = el.closest("[data-lane-scroll]")?.getBoundingClientRect();
+    if (!box || (r.bottom > box.top && r.top < box.bottom && r.right > box.left && r.left < box.right)) setNear(true);
     const io = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { rootMargin: "300px" });
     io.observe(el);
     return () => io.disconnect();
@@ -2004,67 +1934,8 @@ function SceneRow(
     if (p.fold) return;
     p.onExpand(expanded ? null : c.id, true, "");
   };
-  /** ★★씬 칸의 버튼 — 차례는 앱 전체에서 하나다: **이름변경 · 온오프(잠금) · 삭제** (복제는 잠금 뒤) */
-  const buttons = (
-    <>
-      <button
-        data-scene-lock={c.id}
-        onClick={(e) => {
-          e.stopPropagation();
-          patchCell({ locked: !c.locked });
-        }}
-        data-tip={t("slots.lock")}
-        style={{ ...iconBtn, color: c.locked ? "var(--warn)" : "var(--ink-faint)" }}
-      >
-        {/* 블록의 켜기/끄기와 같은 모양 (카드 잠금 주석 참조) */}
-        {c.locked ? Icon.dotOff : Icon.dotOn}
-      </button>
-      {/* ★복제 — 태그를 조금씩 바꿔 가며 비교하는 것이 씬의 쓰임이라, 베껴 놓고
-          고치는 길이 있어야 한다 (v2 슬롯 머리의 복제 단추 그대로) */}
-      <button
-        data-scene-duplicate={c.id}
-        onClick={(e) => {
-          e.stopPropagation();
-          p.onDuplicate(c, p.index);
-        }}
-        data-tip={t("slots.duplicate")}
-        style={iconBtn}
-      >
-        {Icon.duplicate}
-      </button>
-      {!p.only && (
-        <button
-          data-scene-remove={c.id}
-          /* ★★그림이 든 씬은 **묻고 지우며, 그림도 함께 휴지통으로 보낸다**
-             (사용자 지시 2026-08-19 묻기 · 2026-08-22 함께 지우기). 묶는 키는 `cell_id` 다.
-             ★되돌리기는 주지 않는다 — 카드 삭제와 같다. 한 벌은 스토어의 `removeAt` 이다 */
-          onClick={(e) => {
-            e.stopPropagation();
-            const target = { kind: "scene" as const, groupId: p.groupId, cellId: c.id };
-            void (async () => {
-              const plan = useWs.getState().planRemove(target);
-              if (plan.blocked) return;
-              if (
-                plan.files.length &&
-                !(await ask({
-                  title: t("scenes.removeConfirm", { name: c.name, n: plan.files.length }),
-                  body: t("scenes.removeConfirmBody"),
-                  ok: t("common.delete"),
-                  cancel: t("common.cancel"),
-                }))
-              )
-                return;
-              await useWs.getState().removeAt(target);
-            })();
-          }}
-          data-tip={t("slots.remove")}
-          style={iconBtn}
-        >
-          {Icon.close12}
-        </button>
-      )}
-    </>
-  );
+  /** ★★씬 칸의 버튼 — 차례는 앱 전체에서 하나다: **이름변경 · 온오프(잠금) · 삭제** (복제는 잠금 뒤). 검수와 한 벌이다 (`SceneButtons`) */
+  const buttons = <SceneButtons groupId={p.groupId} cell={c} index={p.index} only={p.only} onPatch={patchCell} onDuplicate={p.onDuplicate} />;
   const thumb = { groupId: p.groupId, cardId: p.card.id, cell: c, onClear: () => patchCell({ thumb: undefined }) };
   const verticalThumbWidth = Math.max(1, Math.min(40, Math.round((18 * p.w) / p.h)));
 
@@ -2086,9 +1957,8 @@ function SceneRow(
               flexDirection: "column" as const,
               flexShrink: 0,
               /* ★★세로 모드에서는 펼쳐도 폭이 그대로다 (사용자 지적 2026-08-28) — 편집기는 기둥 안에서 아래로 흐른다.
-                 ★기둥 폭은 끌어서 넓힌다 (`laneColW`) — 썸네일보다 좁아지지는 않는다.
-                 ★프롬프트를 접으면 썸네일 폭이다 (사용자 지시 2026-11-11: 이름과 그림만) */
-              width: p.fold ? p.w + 12 : Math.max(p.w + 12, p.colw),
+                 ★기둥 폭은 썸네일 폭이다. 끄는 것은 높이다 (사용자 지시 2026-12-11) */
+              width: p.w + 12,
               borderRight: "1px solid var(--line-soft)",
               position: "relative" as const,
             }
@@ -2100,12 +1970,6 @@ function SceneRow(
         opacity: p.dragId === c.id ? 0.4 : c.locked ? 0.62 : 1,
       }}
     >
-      {/* ★★세로 모드의 크기 손잡이는 **기둥 오른쪽 경계선**이다 (사용자 지시 2026-11-10: 아래로가 아니라 옆으로 늘린다).
-          경계선은 기둥의 마지막 픽셀이다 (`borderRight`). ★절대 배치의 `right` 는 테두리 **안쪽**에서 재므로 -1 이다.
-          머리(sticky)보다 위에 선다. 프롬프트를 접으면 폭이 썸네일에 묶여 손잡이가 없다 */}
-      {p.vert && !p.fold && (
-        <SizeGrip mark="row" right={-1} z={4} from={() => Math.max(p.w + 12, p.colw)} onSize={(n) => useUi.getState().setLaneColW(n)} />
-      )}
       <div
         data-scene-head
         style={{
@@ -2116,7 +1980,7 @@ function SceneRow(
           flexDirection: p.vert ? "column" : "row",
           alignItems: "stretch",
           // ★머리는 시작 쪽에 붙는다 — 아래 모드면 왼쪽, 세로 모드면 위
-          ...(p.vert ? { top: 0, borderBottom: "1px solid var(--line)" } : { left: 0, borderRight: "1px solid var(--line)" }),
+          ...(p.vert ? { top: p.stickTop, borderBottom: "1px solid var(--line)" } : { left: 0, borderRight: "1px solid var(--line)" }),
           /* ★★**강조는 「고른 씬」이 아니라 「지금 치고 있는 칸」이다** (사용자 지시 2026-08-28) —
              그림을 고르면 초점이 그 씬으로 오는데, 그것까지 강조하면 「입력칸이 열렸다」와 「그 씬을 보고 있다」가 같은 모습이 된다. */
           background: expanded ? "var(--accent-bg)" : "var(--surface)",
@@ -2185,12 +2049,13 @@ function SceneRow(
               vert={p.vert}
               widthOf={p.lineW}
               heights={p.heights}
+              heightOf={p.lineH}
               expanded={expanded}
               typingLine={p.typingId === c.id ? p.typingLine : null}
               onTab={(line, dir) => p.onStepField(c.id, dir, "text", line)}
               onNext={(line) => p.onStepField(c.id, 1, "text", line, true)}
               onLineHs={p.vert ? p.onLineHs : undefined}
-              extra={p.vert ? undefined : (col) => <LineGrip dest={col.dest} w={p.lineW(col.dest)} />}
+              extra={(col, k) => <LineGrip dest={col.dest} size={p.vert ? p.heights[k] : p.lineW(col.dest)} vert={p.vert} />}
               list={{
                 bg: expanded ? "var(--accent-bg)" : "var(--surface)",
                 /* 칩을 눌러 글 상자가 열렸다 — 그 자리를 내준다 (`clamp` 해제) */
@@ -2575,22 +2440,3 @@ function NameCell({
     </>
   );
 }
-
-const bannerBtn: React.CSSProperties = {
-  display: "grid",
-  placeItems: "center",
-  width: 18,
-  height: 18,
-  borderRadius: "var(--r-1)",
-  color: "rgba(255,255,255,0.72)",
-};
-
-const iconBtn: React.CSSProperties = {
-  display: "grid",
-  placeItems: "center",
-  width: 17,
-  height: 17,
-  borderRadius: "var(--r-1)",
-  color: "var(--ink-faint)",
-  flexShrink: 0,
-};

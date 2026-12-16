@@ -158,8 +158,11 @@ export function pickAfterRemoving(cellId: string, file: string | string[]): stri
  *    UI 동일하게"*). 예전에는 미저장의 표식(`preview:3`)까지 서버 휴지통으로 보내서, 서버에서는 아무
  *    일도 안 일어나고 화면에서도 안 빠졌다 (`Del` 이 안 먹었다). 미저장은 메모리에서 빼고, 섞여 있으면
  *    `Ctrl+Z` 한 번이 둘 다 되살린다.
+ *  ★★`Ctrl+Z` 로 되살리면 **지울 때 보던 그림을 다시 본다** (사용자 지시 2026-12-14: A · B 중 A 를 지우면 B 가 보이는데,
+ *    되돌린 후에도 B 를 보고 있어서 되돌린 줄 몰랐다). 파일은 돌아온 **후에** 옮긴다. 먼저 옮기면 없는 그림을 가리킨다.
+ *    `onUndo` 는 그때 함께 되돌릴 화면 상태다 (검수 카드에 보이는 그림, `panels/ReviewGrid`).
  *  @returns 실제로 지운 것 (없으면 빈 배열) */
-export function removeTakes(): string[] {
+export function removeTakes(opts?: { onUndo?: (file: string | null) => void }): string[] {
   const f = useSceneFocus.getState();
   // ★고른 것이 있으면 **그것 전부**, 없으면 지금 보고 있는 한 장
   const target = f.picked.length ? [...f.picked] : f.file ? [f.file] : [];
@@ -169,9 +172,19 @@ export function removeTakes(): string[] {
   const files = target.filter((x) => !isPreviewFile(x));
   const drops = target.filter(isPreviewFile);
   const back = drops.length ? usePreviews.getState().discard(drops) : undefined;
+  const seen = { cell: f.cell, file: f.file };
+  const refocus = (renamed: (x: string) => string = (x) => x) => {
+    const file = seen.file ? renamed(seen.file) : null;
+    useSceneFocus.getState().focus(seen.cell, file);
+    opts?.onUndo?.(file);
+  };
+  const undoDrops = () => {
+    back?.();
+    refocus();
+  };
   if (files.length)
-    void useWs.getState().deleteFiles(files, { also: back }).catch(() => back && pushUndo(t("common.undoImages"), back));
-  else if (back) pushUndo(t("common.undoImages"), back);
+    void useWs.getState().deleteFiles(files, { also: back, after: refocus }).catch(() => back && pushUndo(t("common.undoImages"), undoDrops));
+  else if (back) pushUndo(t("common.undoImages"), undoDrops);
   useSceneFocus.getState().focus(f.cell, next);
   return target;
 }
@@ -196,11 +209,17 @@ const saving = new Map<string, Promise<string>>();
 
 async function saveTakeOnce(file: string): Promise<string> {
   const starred = !!previewOf(file)?.starred;
+  const judge = previewOf(file)?.judge;
   const rec = await usePreviews.getState().save(file);
   const ws = useWs.getState();
   ws.addRecord(rec);
   // ★별표를 옮겨 적는 것은 되돌리기 목록에 안 넣는다 — 사용자가 켠 별표가 아니라 이미 켜 둔 것이 따라가는 것이다
   if (starred) ws.restoreStars([...(useWs.getState().spec?.selection.starred ?? []), rec.file]);
+  /* ★검수 판정도 같다. `addRecord` 가 「새로」를 붙였을 수 있으므로 미리보기의 판정으로 덮는다 (없으면 뗀다) */
+  {
+    const { [rec.file]: _old, ...rest } = useWs.getState().spec?.selection.judge ?? {};
+    if (judge || _old) ws.restoreJudge(judge ? { ...rest, [rec.file]: judge } : rest);
+  }
   const f = useSceneFocus.getState();
   if (f.picked.includes(file)) f.setPicked(f.picked.map((x) => (x === file ? rec.file : x)));
   if (f.file === file) f.focus(f.cell, rec.file);

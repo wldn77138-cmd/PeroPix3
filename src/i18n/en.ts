@@ -431,6 +431,12 @@ export const en = {
     /** Every scene is locked, so there is nothing to generate (v2 index.html:15905) */
     noScenes: "No scenes. Click to add one.",
     allLocked: "Every scene is locked. Click to add a new one.",
+    /** Images review mode generates: per scene count for every scene with a retry image and every empty scene (`lib/review`) */
+    reviewTimes: "{n} retry × {p} = {t}",
+    reviewTimesEmpty: "{n} retry · {e} empty × {p} = {t}",
+    reviewTimesSeq: "{n} retry × {p} × {c} characters = {t}",
+    reviewTimesEmptySeq: "{n} retry · {e} empty × {p} × {c} characters = {t}",
+    reviewNothing: "No scene is set to retry and no scene is empty.",
     /** What the batch that just finished really cost (see `store/anlasMeter`) */
     costWrong: "The shown cost did not match. It showed {e} but {a} was charged.",
   },
@@ -710,7 +716,7 @@ export const en = {
       editUndo: { k: "Ctrl + Z (while editing)", v: "Undo inside the text box" },
       pickMulti: { k: "Ctrl + click", v: "Picks several images in the scene lane" },
       pickRange: { k: "Shift + click", v: "Picks a range" },
-      pickDelete: { k: "Delete / Backspace", v: "Sends the picked images to the trash" },
+      pickDelete: { k: "Delete", v: "Sends the picked images to the trash" },
       pickStar: { k: "S", v: "Toggles the star on the picked images (or the one you are viewing)" },
       pickSave: { k: "Enter", v: "Saves the unsaved image you are viewing to a file" },
       pickClear: { k: "Esc", v: "Clears the pick" },
@@ -1390,6 +1396,35 @@ export const en = {
     undoText: "text edit",
     undoImages: "image deletion",
     undoStar: "Star undone",
+    undoJudge: "Pass / retry",
+  },
+
+  /** Review on the generate screen (`panels/ReviewGrid`, mockup `docs/review-mode-mockup.html`) */
+  review: {
+    normal: "Normal",
+    review: "Review",
+    all: "All",
+    pick: "Pass",
+    retry: "Retry",
+    comment: "Comment (to AI)",
+    unjudged: "Unjudged",
+    prevUn: "Previous unjudged scene",
+    nextUn: "Next unjudged scene",
+    prev: "Previous",
+    next: "Next",
+    noneUp: "No more unjudged scenes above",
+    noneDown: "No more unjudged scenes below",
+    noneAny: "No unjudged scenes",
+    fresh: "New",
+    /** Marks a scene that Generate will redo, whatever image its card shows (`RedoTag` in `ReviewGrid`) */
+    redo: "Will regenerate",
+    picked: "Passed {a}/{b}",
+    allPicked: "All passed",
+    /** Saves every unsaved image judged pass at once (the filter bar of `ReviewGrid`) */
+    saveOk: "Save {n} passed",
+    savedOk: "Saved {n} passed images",
+    prompt: "Scene prompt",
+    less: "Less",
   },
 
   scenes: {

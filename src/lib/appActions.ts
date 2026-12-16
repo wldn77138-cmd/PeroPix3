@@ -21,7 +21,7 @@ import { findSetAt, findTab, tabOf, whereOf } from "./findAt.ts";
 import { useCensor } from "../store/censor";
 import { useQueue } from "../store/queue";
 import { useUi } from "../store/ui";
-import { useGen } from "../store/gen";
+import { canEnableChar, charLimit, setSeqCharsCapped, useGen } from "../store/gen";
 import { useLlm } from "../store/llm";
 import { usePrompt } from "../store/prompt";
 import { MAX_VIBES, useImageInput, type RefMode } from "../store/imageInput";
@@ -307,7 +307,8 @@ defineAction({
   desc: "★**순차 생성 모드를 켜고 끈다** — 켜면 켜 둔 캐릭터를 한 장에 모으지 않고 **한 명씩** "
     + "차례로 뽑는다. «인물마다 따로 뽑아 줘»·«한 장에 다 넣지 말고 하나씩» 이 이것이다. "
     + "★장 수가 **켜진 캐릭터 수만큼 곱해진다**. 한 장에 한 명이라 모델의 캐릭터 수 상한도 안 걸린다. "
-    + "지금 값은 `get_workspace` 의 `prompt.seqChars` 다. 끄면 예전처럼 한 장에 모인다.",
+    + "지금 값은 `get_workspace` 의 `prompt.seqChars` 다. 끄면 예전처럼 한 장에 모인다. "
+    + "끌 때 모델 상한을 넘게 켜져 있으면 뒤에서부터 끄고 그 수를 알린다.",
   args: {
     on: { type: "boolean", desc: "켤지(true) 끌지(false)", required: true },
     workspace: { type: "string", desc: "어느 워크스페이스 — 비우면 지금 열린 것. 바깥(MCP)에서 다른 것을 주면 화면은 그대로 두고 거기서 한다 (앱 안 조수는 거절된다)" },
@@ -322,13 +323,14 @@ defineAction({
     const o = openAddress(a);
     if ("error" in o) return o;
     const was = usePrompt.getState().seqChars;
-    usePrompt.getState().setSeqChars(a.on);
+    const cut = setSeqCharsCapped(a.on);
     const n = usePrompt.getState().chars.filter((c) => c.on).length;
     return {
       ok: true,
       did: a.on
         ? `${o.where}의 순차 생성을 켬 — 켜 둔 캐릭터 ${n}명을 한 명씩 뽑는다`
-        : `${o.where}의 순차 생성을 끔 — 캐릭터를 한 장에 모은다`,
+        : `${o.where}의 순차 생성을 끔 — 캐릭터를 한 장에 모은다`
+          + (cut ? ` · 상한 ${charLimit()}명을 넘어 뒤의 캐릭터 ${cut}명을 끔` : ""),
       at: {
         kind: "prompt",
         workspace: useWs.getState().current ?? undefined,
@@ -672,6 +674,45 @@ defineAction({
       at: { kind: "prompt", workspace: useWs.getState().current ?? undefined },
       undoable: false,
       why: "지운 캐릭터 칸은 되돌리기로 못 돌아옵니다. 필요하면 카드에서 다시 꽂습니다 (apply_card).",
+    };
+  },
+});
+
+/* ★화면의 카드 스위치와 같다 (유저 제보 2026-12-14). 없을 때는 한 탭에 여럿을 두고 한 명씩 뽑으려면
+   지우고(`remove_character`) 다시 꽂아야(`apply_card`) 했다. 상한 판정은 화면과 같은 `canEnableChar` 다. */
+defineAction({
+  id: "toggle_character",
+  title: "캐릭터 카드를 켜고 끕니다",
+  desc: "★**캐릭터 카드를 지우지 않고 켜고 끈다** — 화면의 카드 스위치와 같다. 꺼 두면 그 인물이 생성에 안 실리고, "
+    + "켜면 적어 둔 그대로 돌아온다. «한 탭에 여럿을 두고 한 명씩 뽑아» 는 지우고 다시 꽂지 말고 이것으로 켤 인물만 켠다. "
+    + "★지금 값은 `get_workspace` 의 `characters[].on` 이다. 한 장에 실을 수 있는 인물 수를 넘겨 켜면 거절된다 "
+    + "(순차 생성 `set_seq_chars` 가 켜져 있으면 한 장에 한 명이라 상한이 없다).",
+  args: {
+    character: { type: "string", desc: "캐릭터 카드 — **id** (이름도 받지만 겹치면 거절한다)", required: true },
+    on: { type: "boolean", desc: "켤지(true) 끌지(false)", required: true },
+    workspace: { type: "string", desc: "어느 워크스페이스 — 비우면 지금 열린 것. 바깥(MCP)에서 다른 것을 주면 화면은 그대로 두고 거기서 한다 (앱 안 조수는 거절된다)" },
+    tab: { type: "string", desc: "어느 탭 — id 가 정확하다 (이름도 받는다). 비우면 말을 건 때의 탭" },
+    sceneGroup: { type: "string", desc: "어느 씬 그룹 — **id 로** 줘라 (이름은 탭마다 겹친다). 비우면 말을 건 때의 씬 그룹" },
+  },
+  confirm: "none",
+  run: async (a) => {
+    if (typeof a.on !== "boolean")
+      return err("unknown_field", "on 은 true 또는 false 여야 합니다.", { given: String(a.on), retry: "safe" });
+    const { openAddress } = await import("./promptEdit.ts");
+    const o = openAddress(a);
+    if ("error" in o) return o;
+    const f = pickChar(String(a.character ?? "").trim());
+    if ("error" in f) return f;
+    const was = usePrompt.getState().chars.find((c) => c.id === f.hit.id)?.on === true;
+    if (a.on && !was && !canEnableChar())
+      return err("blocked", `지금 모델은 한 장에 캐릭터를 ${charLimit()}명까지 받습니다. 다른 캐릭터를 먼저 끄거나 순차 생성(set_seq_chars)을 켜세요.`, { retry: "never" });
+    if (a.on !== was) usePrompt.getState().toggleChar(f.hit.id);
+    const n = usePrompt.getState().chars.filter((c) => c.on).length;
+    return {
+      ok: true, character: f.hit.id,
+      did: `${o.where}의 캐릭터 카드 「${f.hit.name}」 을 ${a.on ? "켬" : "끔"} — 켜진 캐릭터 ${n}명`,
+      at: promptAt(o.set, f.hit.name),
+      before: { action: "toggle_character", args: { character: f.hit.id, on: was, sceneGroup: o.set.id } },
     };
   },
 });
