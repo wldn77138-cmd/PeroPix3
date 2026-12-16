@@ -5,7 +5,8 @@ import { compilePrompt, usePrompt } from "./prompt";
 import { allCells, allScenes, onBeforeWsSwitch, useWs, type SceneGroup } from "./workspace";
 import { useQueue } from "./queue";
 import { currentAccountId } from "./accounts";
-import { useImageInput, type ImageSnap } from "./imageInput";
+import { SNAP_KEYS, useImageInput } from "./imageInput";
+import { dropInputIds, openInputs, packInputs } from "./tabInputs";
 import { useUi } from "./ui";
 import { sizeForBase } from "../lib/baseSize";
 import { toast } from "./toast";
@@ -17,8 +18,7 @@ import { randomSeed, rounds, type SeedMode } from "../lib/seedRounds";
 //   요청을 만들 때 한 번만 풀면 한 배치가 통째로 같은 태그로 나온다. 기능이 조용히 사라진다.
 import { resolveShot } from "../lib/wildcards";
 import { wildcardPools } from "./wildcards";
-import { clearFresh, reviewOn, reviewPlan } from "../lib/review";
-import { useReview } from "./review";
+import { reviewOn, reviewPlan } from "../lib/review";
 export { randomSeed, rounds, SEED_MODES, type SeedMode } from "../lib/seedRounds";
 
 export type GenParams = {
@@ -221,7 +221,8 @@ type S = {
   error: string;
   base: string;
   init: () => Promise<void>;
-  generateAll: () => Promise<void>;
+  /** 큐에 넣은 장 수를 준다 — 안 넣었으면 0 (까닭은 토스트나 `error` 에 남는다). 조수가 이 수로 답한다 */
+  generateAll: () => Promise<number>;
 };
 
 export const useGen = create<S>((set, get) => ({
@@ -243,19 +244,20 @@ export const useGen = create<S>((set, get) => ({
   async generateAll() {
     const ws = useWs.getState();
     const tab = ws.activeSceneGroup();
-    if (!tab || tab.kind !== "sceneGroup") return;
+    if (!tab || tab.kind !== "sceneGroup") return 0;
     // ★큐로 보낸다 — 한 장씩 await 하면 중간에 앱을 닫거나 새로고침하면 나머지가 사라진다.
     //   큐는 백엔드가 들고 있어 재연결로 복원된다 (store/queue.ts).
     // ★★**큐가 거절하면 생성 푸터에 남긴다** (사용자 제보 2026-09-30: *"2장 생성했는데 다 씬에 뜨지 않음"*).
     //   받아 주는 자리가 없어서 대기 칸만 잠깐 섰다 사라지고 아무 말이 없었다 (`useGen.error` → `GenerateFooter`).
     set({ error: "" });
     /* ★★검수에서는 **다시인 씬과 빈 씬만** 뽑는다 (사용자 결정 2026-12-14, `lib/review`).
-       뽑기 전에 그 씬들의 「새로」 표시를 뗀다 — 이번에 들어올 그림이 새로운 것이다 */
+       그 씬들의 「새로」 표시는 큐에 넣는 곳이 뗀다 (`lib/review` 의 `queuedInto`) */
     const only = reviewOn() ? reviewPlan(tab).cells : undefined;
     if (only && !only.size) {
       toast(t("gen.reviewNothing"), "warn");
-      return;
+      return 0;
     }
+    let queued = 0;
     try {
       const r = await queueGroup({
         only,
@@ -276,16 +278,15 @@ export const useGen = create<S>((set, get) => ({
                예전에는 기본으로 씬 하나가 박혀 있어 이 경우가 드물었지만, 이제는 **처음 화면**
                이라 아무 말도 없으면 생성 단추가 죽은 것으로 읽힌다. */
         toast(t(r.empty === "locked" ? "gen.allLocked" : "gen.noScenes"), "warn");
-        return;
+        return 0;
       }
-      /* ★넣은 씬들의 「새로」 표시를 떼고, 검수 카드가 새로 들어올 첫 그림을 보이게 한다 */
-      const cleared = clearFresh(tab, only ?? null);
-      useReview.getState().forget(cleared);
+      queued = r.queued;
     } catch (e) {
       set({ error: String(e) });
-      return;
+      return 0;
     }
     if (get().params.seed_mode !== "fixed") get().set("seed", randomSeed());
+    return queued;
   },
 }));
 
@@ -396,8 +397,6 @@ export async function queueGroup(src: GenSource): Promise<{ queued: number } | {
   return { queued: items.length };
 }
 
-/** 위 줄 탭에 담아 둔 이미지 입력 — 보고 있지 않은 탭의 생성이 쓴다 (`tabImages` 의 ★★주) */
-export const tabImageSnap = (tabId: string): ImageSnap | null => tabImages.get(tabId) ?? null;
 /** 담아 둔 생성 옵션이 없는 탭의 출발값 (`watchTabParams` 와 같은 규칙) */
 export const defaultParams = (): GenParams => ({ ...DEFAULT_PARAMS });
 
@@ -505,11 +504,8 @@ let lastSpot: string | null = null;
  *  없고 걸려 있다는 표시도 없어서(「이미지 입력」 섹션은 접히면 언마운트된다) 조용히 나갔다.
  *  생성 옵션(`tab.gen`)·프롬프트(`tab.prompt`)는 이미 탭이 들고 있었는데 이것만 전역이었다.
  *
- *  ★★**파일에 안 적는다.** 여기 드는 것은 그림 바이트(base64)라, 워크스페이스 파일에 담으면
- *    자동 저장마다 수 MB 를 다시 쓴다. 지금도 이 값들은 어디에도 안 남으므로(앱을 다시 켜면
- *    비어 있다) **메모리에만** 둔다 — 오래가는 정도는 전과 같고 탭 사이만 갈린다.
- *  ★워크스페이스를 옮기면 통째로 버린다 (전과 같은 규칙). */
-const tabImages = new Map<string, ImageSnap>();
+ *  ★★**탭에 남는다** (사용자 결정 2026-12-16) — 앱을 다시 켜거나 워크스페이스를 옮겼다 돌아와도 그대로다. 담는 모양과
+ *    그림이 사는 자리는 `store/tabInputs`. */
 function watchTabParams() {
   if (watching) return;
   watching = true;
@@ -521,6 +517,13 @@ function watchTabParams() {
   onBeforeWsSwitch(() => {
     const id = useWs.getState().spec?.activeTab;
     if (id) useWs.getState().stashGen(id, useGen.getState().params);
+  });
+
+  /* ★이미지 입력은 **바뀔 때마다 지금 탭에** 적는다 (생성 옵션과 같은 규칙, 아래 `useGen.subscribe` 의 ★★주) */
+  useImageInput.subscribe((s, prev) => {
+    if (SNAP_KEYS.every((k) => s[k] === prev[k])) return;
+    const { current, spec, stashInputs } = useWs.getState();
+    if (current && spec?.activeTab) stashInputs(spec.activeTab, packInputs(current, s.snapshot()));
   });
 
   useWs.subscribe((s) => {
@@ -535,8 +538,6 @@ function watchTabParams() {
     if (sameWs) {
       const from = prev.split("::").slice(1).join("::");
       useWs.getState().stashGen(from, useGen.getState().params);
-      // ★생성 옵션과 **같은 자리에서** 담는다 — 규칙이 둘로 갈리지 않게
-      tabImages.set(from, useImageInput.getState().snapshot());
     }
     const tab = spec?.tabs?.find((c) => c.id === id);
     if (tab?.gen) {
@@ -550,19 +551,12 @@ function watchTabParams() {
            바뀌지 않는 것이 맞다 (새 탭은 하던 값으로 시작한다). */
       useGen.setState({ params: { ...DEFAULT_PARAMS } });
     }
-    if (!sameWs) {
-      // ★베이스 그림·바이브·레퍼런스도 워크스페이스를 안 넘는다 (같은 이유)
-      tabImages.clear();
-      useImageInput.getState().resetAll();
-    } else if (id) {
-      /* ★★**탭 것으로 갈아 끼운다.** 담아 둔 것이 없는 탭(새 탭·처음 가 보는 탭)은
-         **아무것도 안 걸린 상태**로 시작한다 — 앞 탭의 그림이 따라가지 않는 것이 이 변경의 요점이다.
-         ★바이브는 `load` 가 캐시를 다시 물어본다 (`store/imageInput` 의 ★★주). */
-      useImageInput.getState().load(tabImages.get(id) ?? null);
-      // 지운 탭이 담아 둔 것은 버린다 (그림 바이트라 들고 있을 이유가 없다)
-      const live = new Set((spec?.tabs ?? []).map((c) => c.id));
-      for (const k of [...tabImages.keys()]) if (!live.has(k)) tabImages.delete(k);
-    }
+    /* ★★**이미지 입력을 탭 것으로 갈아 끼운다.** 담아 둔 것이 없는 탭(새 탭·처음 가 보는 탭)은
+       **아무것도 안 걸린 상태**로 시작한다 — 앞 탭·앞 워크스페이스의 그림이 따라가지 않는 것이 요점이다.
+       ★바이브는 `load` 가 캐시를 다시 물어본다 (`store/imageInput` 의 ★★주).
+       ★비웠다가 채우지 않는다 — 비운 순간이 위 구독을 거쳐 **그 탭의 것을 지운다**. */
+    dropInputIds();
+    useImageInput.getState().load(openInputs(tab?.inputs));
   });
 }
 

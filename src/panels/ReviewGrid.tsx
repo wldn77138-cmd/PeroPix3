@@ -14,10 +14,11 @@ import { TYPE } from "../styles/type";
 import { useGen } from "../store/gen";
 import { usePrompt } from "../store/prompt";
 import { runningPendingId, stepKey, useQueue, type Pending } from "../store/queue";
-import { isGenerateKey, useUi } from "../store/ui";
+import { LINE_H, isGenerateKey, useUi } from "../store/ui";
 import { usePreviews, withPreviews, isPreviewFile } from "../store/previews";
 import { useReview } from "../store/review";
 import { useSceneFocus } from "../store/sceneFocus";
+import { ask } from "../store/ask";
 import { toast, useToast } from "../store/toast";
 import { allCells, takesOfScene, useWs, type Judge, type Rec, type SceneCard, type Slot } from "../store/workspace";
 import { observeSize, onEveryWindow, queryAnyWindow, useWin } from "../lib/floatWin";
@@ -47,6 +48,9 @@ type LbProps = { dims: { w: number; h: number } | null; onRemove: () => void };
 /** 카드 · 라이트박스 그림 판의 비율 — 생성 해상도를 따른다 (그림은 잘리지 않게 담는다) */
 const ratioOf = (r: number) => Math.min(16 / 9, Math.max(9 / 16, r || 1));
 const pad3 = (n: number) => String(n).padStart(3, "0");
+/** 그림 위 검은 바탕(장수 표시 · 휴지통)의 글자색. 바탕이 테마와 상관없이 검어서 글자도 고정이다 */
+const ON_IMG = "#ececf1";
+const ON_IMG_SOFT = "rgba(236, 236, 241, 0.72)";
 
 /** 만드는 중인 칸을 카드에 띄울 때 `shown` 에 담는 열쇠 — 그림 경로와 섞이지 않게 앞에 붙인다 */
 const WAIT = "wait:";
@@ -308,7 +312,7 @@ export function ReviewGrid({ actions }: { actions: (lb: LbProps) => React.ReactN
     if (!g) return;
     useWs.getState().setCard(g.id, it.card.id, { cells: it.card.cells.map((x) => (x.id === it.cell.id ? { ...x, ...patch } : x)) });
   };
-  /** 카드 그림 위의 휠 — 그 씬의 그림을 돌아가며 바꾼다 (끝에서 처음으로). 대기 칸은 그림 뒤에 선다 (새 그림이 거기 쌓인다) */
+  /** 카드의 여러 장 표시 위의 휠 — 그 씬의 그림을 돌아가며 바꾼다 (끝에서 처음으로). 대기 칸은 그림 뒤에 선다 (새 그림이 거기 쌓인다) */
   const cycle = (it: Item, d: 1 | -1) => {
     const keys = [...it.files, ...it.waits.map((w) => WAIT + w.id)];
     const v = viewOf(it, shown, judgeOf, runId);
@@ -515,9 +519,10 @@ export function ReviewGrid({ actions }: { actions: (lb: LbProps) => React.ReactN
     return onEveryWindow("keydown", onKey);
   }, []);
 
-  /* 휠 — 카드 그림 위면 그 씬의 그림을 바꾸고(그림이 둘 이상일 때만), 라이트박스면 앞뒤 그림. Ctrl+휠은 카드 크기다.
+  /* 휠 — 카드의 **여러 장 표시**(`1/3`) 위면 그 씬의 그림을 바꾸고, 라이트박스면 앞뒤 그림. Ctrl+휠은 카드 크기다.
+     ★★그림 위의 휠은 격자를 굴린다 (사용자 지시 2026-12-16: 굴리려던 휠이 그림을 바꿨다).
      ★창에 매달고 커서 자리로 고른다 (휠 래칭, `lib/wheelAt`). 격자를 굴리던 중이면(150ms 안) 그림을 안 바꾼다 —
-       굴리다가 커서가 그림 위를 지날 때마다 바뀌면 안 된다 */
+       굴리다가 그 표시가 커서 밑을 지날 때 바뀌면 안 된다 */
   useEffect(() => {
     /** Ctrl+휠이 모이는 양 — 트랙패드의 벌리기는 잘게 여러 번 온다. 한 칸 몫이 모이면 열 하나를 바꾼다 */
     let acc = 0;
@@ -542,9 +547,9 @@ export function ReviewGrid({ actions }: { actions: (lb: LbProps) => React.ReactN
       }
       if (e.deltaY === 0 || win.performance.now() - lastScroll.current < 150) return;
       const hit = box.ownerDocument.elementFromPoint(e.clientX, e.clientY);
-      const imgEl = hit?.closest<HTMLElement>("[data-review-img]");
-      const it = imgEl && L.items.find((x) => x.cell.id === imgEl.dataset.reviewImg);
-      if (!it || it.files.length + it.waits.length < 2) return;
+      const at = hit?.closest<HTMLElement>("[data-review-takes]");
+      const it = at && L.items.find((x) => x.cell.id === at.dataset.reviewTakes);
+      if (!it) return;
       e.preventDefault();
       L.cycle(it, e.deltaY > 0 ? 1 : -1);
     };
@@ -615,6 +620,41 @@ export function ReviewGrid({ actions }: { actions: (lb: LbProps) => React.ReactN
     if (err) toast(String(err), "warn");
   };
 
+  /** ★★통과한 이미지만 남기고 지운다 — **보이는 씬 카드**의 씬이 대상이다 (거르고 있으면 그 카드만, 사용자 지시 2026-12-16).
+   *  지우는 창구는 `removeTakes` 하나라 휴지통으로 가고 `Ctrl+Z` 한 번에 전부 돌아온다 */
+  const restOf = (list: Item[]) => list.flatMap((it) => it.files.filter((f) => judgeOf(f) !== "ok"));
+  const shownItems = vsecs.flatMap((s) => s.items);
+  const rest = restOf(shownItems);
+  const dropRest = async () => {
+    if (!g || !rest.length) return;
+    const keepN = shownItems.reduce((n, it) => n + it.files.length, 0) - rest.length;
+    const bare = shownItems.filter((it) => it.files.length && !it.files.some((f) => judgeOf(f) === "ok")).length;
+    const card = fcard && g.cards.find((k) => k.id === fcard);
+    const yes = await ask({
+      title: t("review.dropRestAsk", { n: rest.length }),
+      body: [
+        card ? t("review.dropRestCard", { name: card.name }) : t("review.dropRestGroup", { name: g.name }),
+        keepN ? t("review.dropRestKeep", { n: keepN }) : "",
+        bare ? t("review.dropRestNone", { n: bare }) : "",
+        t("review.dropRestUndo"),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      ok: t("common.delete"),
+      cancel: t("common.cancel"),
+    });
+    if (!yes) return;
+    // ★묻는 동안 통과를 준 것은 남긴다 (바깥 에이전트가 판정할 수 있다)
+    const gone = rest.filter((f) => judgeOf(f) !== "ok");
+    const f = useSceneFocus.getState();
+    const seen = { cell: f.cell, file: f.file };
+    f.setPicked(gone);
+    if (!removeTakes().length) return;
+    // 보던 그림이 남았으면 그대로 본다 (`removeTakes` 는 지운 그림을 보고 있었다고 치고 옆으로 옮긴다)
+    if (seen.file && !gone.includes(seen.file)) f.focus(seen.cell, seen.file);
+    toast(t("review.droppedRest", { n: gone.length }));
+  };
+
   return (
     <div data-review style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
       {/* 필터 줄 — 씬 카드로만 거른다 (판정 필터는 걷었다, 사용자 지시 2026-12-14) */}
@@ -663,6 +703,17 @@ export function ReviewGrid({ actions }: { actions: (lb: LbProps) => React.ReactN
               <span style={{ width: 1, height: 16, background: "var(--line)", margin: "0 6px", flexShrink: 0 }} />
             </>
           )}
+          <button
+            data-review-drop-rest
+            data-tip={t("review.dropRestHint", { n: rest.length })}
+            disabled={!rest.length}
+            onClick={() => void dropRest()}
+            style={{ ...chip(false), display: "inline-flex", alignItems: "center", gap: 5, opacity: rest.length ? 1 : 0.35 }}
+          >
+            {Icon.trash}
+            {t("review.dropRest")}
+          </button>
+          <span style={{ width: 1, height: 16, background: "var(--line)", margin: "0 6px", flexShrink: 0 }} />
           <span>
             {t("review.unjudged")} <b style={{ color: "var(--ink)" }}>{unCount}</b>
           </span>
@@ -1040,10 +1091,8 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
       : state === "redo"
         ? "color-mix(in srgb, var(--err) 65%, var(--line))"
         : "var(--line)";
-  /* 프롬프트 칸의 높이 — 접힌 동안은 잘라 보이고(`+n`), 고치는 동안은 카드 높이를 다 쓴다 */
-  const fillH = Math.max(71, p.editH - 44);
-  const clampHs = cols.map(() => (cols.length === 1 ? 71 : 47));
-  const editHOf = () => (cols.length === 1 ? fillH : Math.max(47, Math.floor(fillH / cols.length) - 2));
+  /* 접힌 프롬프트 칸의 높이 — 넘치는 칩은 잘라 보인다(`+n`). 대상이 여럿이면 칸마다 칩 두 줄이 온전히 들어가는 일반 모드의 줄 높이다 */
+  const clampHs = cols.map(() => (cols.length === 1 ? 71 : LINE_H));
 
   return (
     <div
@@ -1168,9 +1217,11 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
               )}
             </span>
             {j === "ok" && <PassMark size={22} at={7} />}
+            {/* ★여기 위의 휠만 이미지를 바꾼다. 바깥 여백(7px)까지 받아서 작은 표시를 정확히 안 겨눠도 된다 */}
             {slots > 1 && (
-              <span style={{ position: "absolute", left: 7, bottom: 7, display: "flex", alignItems: "center", gap: 5, padding: "3px 7px", borderRadius: 5, background: "rgba(0,0,0,0.68)", color: "var(--ink)", fontSize: "var(--text-2xs)", pointerEvents: "none" }}>
-                <span style={{ display: "grid", color: "var(--ink-soft)" }}>{Icon.stack12}</span>
+              <span data-review-takes={c.id} data-tip={t("review.wheelTakes")} style={{ position: "absolute", left: 0, bottom: 0, padding: 7 }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 5, padding: "3px 7px", borderRadius: 5, background: "rgba(0,0,0,0.68)", color: ON_IMG, fontSize: "var(--text-2xs)" }}>
+                <span style={{ display: "grid", color: ON_IMG_SOFT }}>{Icon.stack12}</span>
                 {pos + 1}/{slots}
                 {slots <= 12 && (
                   <>
@@ -1205,6 +1256,7 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
                   </>
                 )}
               </span>
+              </span>
             )}
             {file && (
               <button
@@ -1214,7 +1266,7 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
                   e.stopPropagation();
                   p.onRemoveImg(it, file);
                 }}
-                style={{ position: "absolute", right: 7, bottom: 7, width: 26, height: 24, display: "grid", placeItems: "center", borderRadius: 5, background: "rgba(0,0,0,0.68)", color: "var(--ink-soft)" }}
+                style={{ position: "absolute", right: 7, bottom: 7, width: 26, height: 24, display: "grid", placeItems: "center", borderRadius: 5, background: "rgba(0,0,0,0.68)", color: ON_IMG_SOFT }}
               >
                 {Icon.trash}
               </button>
@@ -1224,7 +1276,7 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
         </div>
       )}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: editing ? "0 9px 9px" : "8px 9px 9px", minWidth: 0, ...(editing ? { flex: 1, minHeight: 0 } : null) }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: editing ? "0 9px 9px" : "8px 9px 9px", minWidth: 0, ...(editing ? { flex: "1 0 auto" } : null) }}>
         {!editing && (
           <JudgeButtons pass={j === "ok"} redo={!!c.redo} noPass={!file} noRedo={!it.files.length} onPass={() => file && p.onPass(it, file)} onRedo={() => p.onRedo(it)} />
         )}
@@ -1234,7 +1286,9 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
             e.stopPropagation();
             p.onSelect(it);
           }}
-          style={editing ? { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" } : { minWidth: 0 }}
+          /* ★고치는 동안은 카드 높이를 다 쓰고, 글이 그보다 길면 **카드가 자란다.** 세로로 늘어놓으면(`column`) `SceneCells` 의 기본 크기가
+             0 이라 카드가 안 자라고 칩이 카드 밖으로 나갔다 (게스트 실측 2026-12-16) */
+          style={editing ? { flex: "1 0 auto", display: "flex", minWidth: 0 } : { minWidth: 0 }}
         >
           <SceneCells
             id={c.id}
@@ -1244,7 +1298,8 @@ function Tile(p: SecProps & { it: Item; dropBefore: boolean }) {
             onChange={(patch) => p.onPatchCell(it, patch)}
             vert
             heights={clampHs}
-            heightOf={editing ? editHOf : () => 0}
+            heightOf={() => 0}
+            grow={editing}
             expanded={editing || more}
             typingLine={p.typing === c.id ? "" : null}
             label={cols.length > 1 ? (col) => <LineLabel dest={col.dest} /> : undefined}
