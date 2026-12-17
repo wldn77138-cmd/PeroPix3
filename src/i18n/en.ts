@@ -1602,5 +1602,6 @@ export const en = {
     fieldPrompt: "Prompt",
     fieldNegative: "Undesired Content",
     fieldCharacters: "Characters",
+    metaScene: "Scene · {name}",
   },
 } as const;
