@@ -94,6 +94,9 @@ export type Slot = {
   redo?: boolean;
   /** 검수 코멘트 — 씬에 하나다. 「다시」인 씬에서 보인다 (`panels/ReviewGrid`). 복제하면 따라가지 않는다 */
   comment?: string;
+  /** ★검수 격자에서 이 씬을 **손으로** 접었나 · 폈나 (사용자 지시 2026-12-18). 없으면 통과 접기가 정한다 (`lib/review` 의 `foldedOf`).
+   *  화면 상태지만 카드의 `folded` 처럼 탭에 남는다. 복제하면 따라가지 않는다 */
+  fold?: boolean;
 };
 
 /** 그림마다의 검수 판정 — `ok` 통과 · `new` 이미 그림이 있던 씬에 새로 들어와 아직 판정하지 않은 것 (`lib/review`). 「다시」는 씬의 것이다 (`Slot.redo`) */
@@ -261,6 +264,11 @@ export type Spec = {
    *  ★`zoom` 은 **원본 해상도 대비 배율**이다 (`1` = 100%). 「꽉차게」일 때는 안 쓰이지만,
    *    껐다 켰을 때 그 값으로 돌아가도록 **지워지지 않고 남는다**. */
   preview?: { fit: boolean; zoom: number };
+  /** ★★생성 화면을 **검수**로 쓰나 (사용자 결정 2026-12-14, 시안 `docs/review-mode-mockup.html`).
+   *  켜면 큰 그림과 씬이 빠지고 씬마다 카드 한 장인 격자가 가운데를 채운다 (`panels/ReviewGrid`). 생성 버튼은 다시인
+   *  씬과 빈 씬만 뽑는다 (`lib/review` 의 `reviewPlan`). 화면이나 씬을 앱 밖 창으로 분리해 두면 꺼진다 (`reviewOn`).
+   *  ★★**워크스페이스마다 따로다** (사용자 지시 2026-12-18: 앱 전체에 하나였다). 없으면 일반이다 */
+  review?: boolean;
   sceneGroups: SceneGroup[];
   activeSceneGroup: string;
   /** 이 워크스페이스의 묶음 층. 옛 워크스페이스에는 없다 (`migrate` 가 만든다).
@@ -337,6 +345,8 @@ type S = {
   /** 씬 하나의 판정을 고친다 — 그림마다의 것(`patch`, `null` 은 지운다)과 씬의 「다시」를 한 번에. `Ctrl+Z` 한 번으로 함께 돌아온다.
    *  ★무엇을 켜고 끄는지의 규칙은 `lib/review` 의 `passTake` · `redoScene` 이다 */
   judgeScene: (groupId: string, cellId: string, patch: Record<string, Judge | null>, redo: boolean) => void;
+  /** 여러 씬의 판정을 한 번에 고친다 — `redo` 는 씬 id → 「다시」. `Ctrl+Z` 한 번으로 전부 돌아온다 (검수의 「전체 통과」 · 「전체 다시」) */
+  judgeScenes: (groupId: string, patch: Record<string, Judge | null>, redo: Record<string, boolean>) => void;
   /** 판정을 그때 상태로 되돌린다 — 되돌리기 로그가 담아 둔 길이다 */
   restoreJudge: (before: Record<string, Judge>) => void;
   /** 「새로」 표시를 뗀다 (판정은 아니다 — 되돌리기 목록에 안 넣는다, `lib/review` 의 `clearFresh`) */
@@ -391,6 +401,8 @@ type S = {
   stashInputs: (tabId: string, inputs: SavedInputs | undefined) => void;
   /** 큰 그림 보기 설정을 고친다 (워크스페이스에 남는다) */
   setPreview: (patch: Partial<NonNullable<Spec["preview"]>>) => void;
+  /** 일반 · 검수를 바꾼다 (워크스페이스에 남는다, `Spec.review`) */
+  setReview: (v: boolean) => void;
   /** 셀은 이름만(빈 태그) 또는 이름+태그로 준다 — 포즈세트 카드가 후자다 */
   addSceneGroup: (name: string, cells: (string | { name: string; tags?: string; blocks?: Block[] })[]) => void;
   /** 씬 자리가 바뀌면 **파일 이름의 씬 번호도 따라간다** (사용자 지시 2026-08-24).
@@ -1558,27 +1570,35 @@ export const useWs = create<S>((set, get) => ({
   },
 
   judgeScene(groupId, cellId, patch, redo) {
+    get().judgeScenes(groupId, patch, { [cellId]: redo });
+  },
+
+  judgeScenes(groupId, patch, redo) {
     const spec = get().spec;
     const g = spec?.sceneGroups.find((x) => x.id === groupId);
-    const cell = g?.kind === "sceneGroup" ? allCells(g).find((c) => c.id === cellId) : undefined;
-    if (!spec || !cell) return;
+    if (!spec || g?.kind !== "sceneGroup") return;
+    const cells = allCells(g).filter((c) => c.id in redo);
+    if (!cells.length) return;
     // ★미저장 그림은 경로가 없어 판정을 그 그림(메모리)에 붙인다 — 저장하면 `saveTake` 가 옮겨 적는다
     const pick = (pv: boolean) => Object.fromEntries(Object.entries(patch).filter(([f]) => isPreviewFile(f) === pv));
     const real = pick(false);
     const cur = spec.selection.judge ?? {};
     const was = Object.fromEntries(Object.keys(real).map((f) => [f, cur[f] ?? null]));
+    const wasRedo = Object.fromEntries(cells.map((c) => [c.id, !!c.redo]));
     const pvBack = usePreviews.getState().judge(pick(true));
-    const write = (p: Record<string, Judge | null>, r: boolean) => {
+    const write = (p: Record<string, Judge | null>, r: Record<string, boolean>) => {
       const now = get().spec;
       if (!now) return;
-      set({ spec: withRedo(withJudge(now, p), groupId, new Set([cellId]), r) });
+      const on = new Set(Object.keys(r).filter((k) => r[k]));
+      const off = new Set(Object.keys(r).filter((k) => !r[k]));
+      set({ spec: withRedo(withRedo(withJudge(now, p), groupId, on, true), groupId, off, false) });
       queueSave(get);
     };
     pushUndo(t("common.undoJudge"), () => {
       pvBack();
-      write(was, !!cell.redo);
+      write(was, wasRedo);
     });
-    write(real, redo);
+    write(real, Object.fromEntries(cells.map((c) => [c.id, redo[c.id]])));
   },
 
   restoreJudge(before) {
@@ -1939,6 +1959,13 @@ export const useWs = create<S>((set, get) => ({
     // ★기본값은 「꽉차게 · 100%」다 (`Spec.preview` 주석). 없던 워크스페이스도 여기서 갖춰진다
     const cur = spec.preview ?? { fit: true, zoom: 1 };
     set({ spec: { ...spec, preview: { ...cur, ...patch } } });
+    queueSave(get);
+  },
+
+  setReview(v) {
+    const spec = get().spec;
+    if (!spec || !!spec.review === v) return;
+    set({ spec: { ...spec, review: v || undefined } });
     queueSave(get);
   },
 
@@ -2345,7 +2372,7 @@ export const useWs = create<S>((set, get) => ({
     const seq = tab.cellSeq ?? maxCellNum(allCells(tab)) + 1;
     // ★검수의 「다시」와 코멘트는 그 씬의 것이라 복제에 따라가지 않는다
     const cell: Slot = opts.from
-      ? { ...opts.from, id: `c${seq}`, name: opts.name ?? opts.from.name, redo: undefined, comment: undefined }
+      ? { ...opts.from, id: `c${seq}`, name: opts.name ?? opts.from.name, redo: undefined, comment: undefined, fold: undefined }
       : {
           id: `c${seq}`,
           /* ★★이름 규칙은 **모든 층이 같다** (사용자 지시 2026-08-27) — 「새 씬」이고,

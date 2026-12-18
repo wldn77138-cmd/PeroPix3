@@ -11,7 +11,6 @@ import { noteAway } from "./reviewAway";
 import { newestFirst, type Rec } from "./takes";
 import { usePreviews, withPreviews } from "../store/previews";
 import { useReview } from "../store/review";
-import { useUi } from "../store/ui";
 import { allCells, allScenes, takesOfScene, useWs, type Judge, type SceneGroup, type Slot } from "../store/workspace";
 
 type Group = Extract<SceneGroup, { kind: "sceneGroup" }>;
@@ -22,10 +21,10 @@ export type SceneState = "empty" | "un" | "redo" | "ok";
 /** ★검수가 지금 켜져 있나 — 큰 그림이나 씬을 앱 밖 창으로 분리해 두면 꺼진다 (검수는 둘을 한 격자로 바꾸는 보기다) */
 export const reviewOn = (): boolean => {
   const live = useFloat.getState().live;
-  return useUi.getState().review && !live.preview && !live.scene;
+  return !!useWs.getState().spec?.review && !live.preview && !live.scene;
 };
 export const useReviewOn = (): boolean => {
-  const on = useUi((s) => s.review);
+  const on = useWs((s) => !!s.spec?.review);
   const split = useFloat((s) => !!s.live.preview || !!s.live.scene);
   return on && !split;
 };
@@ -46,6 +45,18 @@ export function reviewTakes(all: Rec[], group: Group, cell: Slot, cells = allCel
 
 /** 씬 상태. ★새로 들어온 그림을 아직 판정하지 않았으면 미판정, 씬이 다시면 다시, 통과한 그림이 있으면 통과다.
  *  예전부터 있던 판정 안 한 그림은 쓰지 않는 후보로 보고 넘어간다 (통과한 그림이 하나라도 있으면 통과) */
+/** ★검수 격자에서 이 씬이 머리줄만 보이나. 손으로 접거나 편 것(`Slot.fold`)이 먼저고, 없으면 **통과 접기**가 정한다 —
+ *  통과한 씬이 접히되 고른 씬은 펼친 채다 (누르자마자 카드가 줄면 보던 자리가 밀린다). 고치는 씬은 부르는 쪽이 뺀다 */
+export function foldedOf(cell: Slot, state: SceneState, foldOk: boolean, focused: boolean): boolean {
+  return cell.fold ?? (foldOk && state === "ok" && !focused);
+}
+
+/** 접기 버튼을 누른 후의 `Slot.fold` — 통과 접기가 정하는 것과 같아지면 손으로 정한 것을 지운다 (다시 통과 접기를 따른다) */
+export function foldToggled(cell: Slot, state: SceneState, foldOk: boolean, focused: boolean): boolean | undefined {
+  const next = !foldedOf(cell, state, foldOk, focused);
+  return next === foldedOf({ ...cell, fold: undefined }, state, foldOk, focused) ? undefined : next;
+}
+
 export function stateOf(cell: Slot, files: string[], judgeOf: (f: string) => Judge | undefined): SceneState {
   if (!files.length) return "empty";
   const js = files.map(judgeOf);
@@ -69,6 +80,63 @@ export function redoScene(groupId: string, cell: Slot, files: string[]): void {
   const s = useWs.getState();
   const fresh = files.filter((f) => s.judgeOf(f) === "new");
   s.judgeScene(groupId, cell.id, Object.fromEntries(fresh.map((f) => [f, null])), fresh.length > 0 || !cell.redo);
+}
+
+/** 「전체 통과」 · 「전체 다시」가 보는 씬 하나 — `shown` 은 카드에 보이는 그림 (대기 칸을 보이고 있으면 `null`) */
+export type BulkScene = { cell: Slot; files: string[]; shown: string | null };
+
+/** 「전체 통과」의 대상 — 그림이 있는 씬. 대상이 다 통과면 켜진 것이다 */
+const passTargets = (list: BulkScene[]) => list.filter((x) => x.files.length);
+export const allPassed = (list: BulkScene[], judgeOf: (f: string) => Judge | undefined): boolean => {
+  const ts = passTargets(list);
+  return ts.length > 0 && ts.every((x) => stateOf(x.cell, x.files, judgeOf) === "ok");
+};
+
+/** ★★전체 통과 — 통과가 아닌 씬마다 **보이는 그림**을 통과로 준다 (한 장씩 누른 것과 같다, `passTake`). 이미 통과인 씬은 그대로다.
+ *  ★다 통과면 **전부 푼다** — 대상 씬의 통과를 모두 뗀다 (사용자 지시 2026-12-18: 한 번 더 누르면 전체 해제) */
+export function passAll(groupId: string, list: BulkScene[]): void {
+  const s = useWs.getState();
+  const ts = passTargets(list);
+  if (!ts.length) return;
+  const patch: Record<string, Judge | null> = {};
+  const redo: Record<string, boolean> = {};
+  if (allPassed(ts, s.judgeOf)) {
+    for (const x of ts) {
+      for (const f of x.files) if (s.judgeOf(f) === "ok") patch[f] = null;
+      redo[x.cell.id] = false;
+    }
+  } else {
+    for (const x of ts) {
+      if (stateOf(x.cell, x.files, s.judgeOf) === "ok") continue;
+      for (const f of x.files) if (s.judgeOf(f) === "new") patch[f] = null;
+      patch[x.shown ?? defaultShown(x.files, s.judgeOf)!] = "ok";
+      redo[x.cell.id] = false;
+    }
+  }
+  s.judgeScenes(groupId, patch, redo);
+}
+
+/** 「전체 다시」의 대상 — 그림이 있고 잠기지 않은 씬 (잠긴 씬은 생성에서 빠진다, `reviewPlan`). 대상이 다 다시면 켜진 것이다 */
+const redoTargets = (list: BulkScene[]) => list.filter((x) => x.files.length && !x.cell.locked);
+export const allRedo = (list: BulkScene[], judgeOf: (f: string) => Judge | undefined): boolean => {
+  const ts = redoTargets(list);
+  return ts.length > 0 && ts.every((x) => stateOf(x.cell, x.files, judgeOf) === "redo");
+};
+
+/** ★★전체 다시 — 씬마다 「다시」를 준다 (한 장씩 누른 것과 같다, `redoScene`: 통과한 그림은 두고 「새로」만 뗀다).
+ *  ★다 다시면 **전부 푼다** (사용자 지시 2026-12-18) */
+export function redoAll(groupId: string, list: BulkScene[]): void {
+  const s = useWs.getState();
+  const ts = redoTargets(list);
+  if (!ts.length) return;
+  const off = allRedo(ts, s.judgeOf);
+  const patch: Record<string, Judge | null> = {};
+  const redo: Record<string, boolean> = {};
+  for (const x of ts) {
+    if (!off) for (const f of x.files) if (s.judgeOf(f) === "new") patch[f] = null;
+    redo[x.cell.id] = !off;
+  }
+  s.judgeScenes(groupId, patch, redo);
 }
 
 /** 카드에 처음 보일 그림 — 새로 들어온 첫 그림, 없으면 통과한 첫 그림, 그것도 없으면 첫 그림 */

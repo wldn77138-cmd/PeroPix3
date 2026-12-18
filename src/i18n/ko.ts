@@ -655,7 +655,6 @@ export const ko: Dict = {
     generate: "생성",
     generateI2i: "i2i 생성",
     generateInpaint: "인페인트 생성",
-    generateShortcut: "생성 (Ctrl+Enter)",
     generating: "생성 중…",
     generateAll: "전체 생성 ({n}셀)",
     generateCell: "이 셀만 생성",
@@ -1467,7 +1466,7 @@ export const ko: Dict = {
     /** 생성을 누르면 다시 뽑는 씬의 표시. 카드에 보이는 그림의 판정과 상관없이 씬에 붙는다 (`ReviewGrid` 의 `RedoTag`) */
     redo: "씬 다시 생성",
     picked: "통과 {a}/{b}",
-    allPicked: "전부 통과",
+    allPicked: "전체 통과",
     /** 미저장 중 통과한 그림을 한 번에 파일로 저장 (`ReviewGrid` 의 필터 줄) */
     saveOk: "통과 {n}장 저장",
     savedOk: "통과한 그림 {n}장을 저장했습니다",
@@ -1481,6 +1480,18 @@ export const ko: Dict = {
     dropRestNone: "통과한 이미지가 없는 씬 {n}개는 이미지가 하나도 남지 않습니다.",
     dropRestUndo: "Ctrl+Z 로 되돌릴 수 있습니다.",
     droppedRest: "이미지 {n}장을 지웠습니다",
+    /** 검수 필터 줄의 일괄 판정 — 보이는 씬 카드의 씬 전부. 다 그 상태면 누를 때 전부 푼다 (`lib/review` 의 `passAll` · `redoAll`) */
+    passAll: "전체 통과",
+    passAllHint: "씬마다 보이는 그림을 통과",
+    passAllOff: "통과 모두 해제",
+    redoAll: "전체 다시",
+    redoAllHint: "그림이 있는 씬을 모두 다시 (잠긴 씬 제외)",
+    redoAllOff: "다시 모두 해제",
+    /** 통과한 씬을 격자에서 접는다 (`useUi.reviewFoldOk`) */
+    foldOk: "통과 접기",
+    /** 씬 하나를 손으로 접고 편다 (검수 카드 머리의 버튼) */
+    foldScene: "접기",
+    unfoldScene: "펼치기",
     /** 여러 장 표시 (`1/3`) 위의 휠 */
     wheelTakes: "휠: 앞뒤 이미지",
     prompt: "씬 프롬프트",
