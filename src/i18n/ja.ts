@@ -1434,6 +1434,8 @@ export const ja: Dict = {
     redoAllHint: "画像があるシーンをすべてやり直しに (ロック中のシーンを除く)",
     redoAllOff: "やり直しをすべて解除",
     foldOk: "合格を畳む",
+    toCensor: "合格 {n}枚を検閲する",
+    toCensorHint: "このタブの合格画像を自動検閲に送る",
     foldScene: "畳む",
     unfoldScene: "展開",
     wheelTakes: "ホイール: 前後の画像",

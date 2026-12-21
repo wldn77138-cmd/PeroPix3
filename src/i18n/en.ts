@@ -1441,6 +1441,8 @@ export const en = {
     redoAllHint: "Mark every scene with images for retry (locked scenes excluded)",
     redoAllOff: "Clear every retry",
     foldOk: "Fold passed",
+    toCensor: "Censor {n} passed",
+    toCensorHint: "Send this tab's passed images to auto censor",
     foldScene: "Fold",
     unfoldScene: "Unfold",
     /** Wheel over the take counter (`1/3`) */
